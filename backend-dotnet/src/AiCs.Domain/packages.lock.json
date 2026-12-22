@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "dependencies": {
+    "net10.0": {
+      "Compendium.Core": {
+        "type": "Direct",
+        "requested": "[1.0.5-preview.8, )",
+        "resolved": "1.0.5-preview.8",
+        "contentHash": "GAlwbiIwPiHIy+wWUiBBpmPChVPD/cnrJ/OvPELNd0Cv006501VYZUuTn8YOAOhBclVLX3BKS8XnH0Lu65eIZw=="
+      }
+    }
+  }
+}

@@ -1,0 +1,14 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/AiCs.Api/AiCs.Api.csproj" />
+    <Project Path="src/AiCs.Application/AiCs.Application.csproj" />
+    <Project Path="src/AiCs.Domain/AiCs.Domain.csproj" />
+    <Project Path="src/AiCs.Infrastructure/AiCs.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/AiCs.Api.ContractTests/AiCs.Api.ContractTests.csproj" />
+    <Project Path="tests/AiCs.Application.Tests/AiCs.Application.Tests.csproj" />
+    <Project Path="tests/AiCs.Domain.Tests/AiCs.Domain.Tests.csproj" />
+    <Project Path="tests/AiCs.Infrastructure.IntegrationTests/AiCs.Infrastructure.IntegrationTests.csproj" />
+  </Folder>
+</Solution>

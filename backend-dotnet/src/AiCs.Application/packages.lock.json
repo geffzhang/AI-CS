@@ -1,0 +1,51 @@
+{
+  "version": 2,
+  "dependencies": {
+    "net10.0": {
+      "BCrypt.Net-Next": {
+        "type": "Direct",
+        "requested": "[4.2.0, )",
+        "resolved": "4.2.0",
+        "contentHash": "gwLD2KfCuwQesP17aVh4h6lpiMPEVt5Lbpndo0ej903hNUUTtyxt3ARdDjmuydBRTAUICc7OVKVbaOvc6SQYXA=="
+      },
+      "Compendium.Abstractions": {
+        "type": "Direct",
+        "requested": "[1.0.5-preview.8, )",
+        "resolved": "1.0.5-preview.8",
+        "contentHash": "y+WyTUJJC+vPuZeNxgxcFF62xV0CiheRPtsMuviC7XxdjGE2cZhtoPj8AKgmXLoB8Hcqy1jhsOz+jPGTjXV0gA==",
+        "dependencies": {
+          "Compendium.Core": "1.0.5-preview.8",
+          "Microsoft.Extensions.DependencyInjection.Abstractions": "9.0.20",
+          "Microsoft.Extensions.Logging.Abstractions": "9.0.20"
+        }
+      },
+      "aics.domain": {
+        "type": "Project",
+        "dependencies": {
+          "Compendium.Core": "[1.0.5-preview.8, )"
+        }
+      },
+      "Compendium.Core": {
+        "type": "CentralTransitive",
+        "requested": "[1.0.5-preview.8, )",
+        "resolved": "1.0.5-preview.8",
+        "contentHash": "GAlwbiIwPiHIy+wWUiBBpmPChVPD/cnrJ/OvPELNd0Cv006501VYZUuTn8YOAOhBclVLX3BKS8XnH0Lu65eIZw=="
+      },
+      "Microsoft.Extensions.DependencyInjection.Abstractions": {
+        "type": "CentralTransitive",
+        "requested": "[10.0.13, )",
+        "resolved": "9.0.20",
+        "contentHash": "EsRc4piTdI3Ti5+cZwdpxn+mHwDCqT+b9ecmgYTTttpHFkYDyc4CenRNC9LrU0A+lTYsbQE8EvWC6sNp1Op0YA=="
+      },
+      "Microsoft.Extensions.Logging.Abstractions": {
+        "type": "CentralTransitive",
+        "requested": "[10.0.13, )",
+        "resolved": "9.0.20",
+        "contentHash": "ZTbbB2mz0MxOMVQF7/yKhRD9ok6QR5Kq+Ifsk7XfdGC3zJTfMeJZeKR8/DfnlyvrlQnaWEmMkrnM8d1sBs3afA==",
+        "dependencies": {
+          "Microsoft.Extensions.DependencyInjection.Abstractions": "9.0.20"
+        }
+      }
+    }
+  }
+}
