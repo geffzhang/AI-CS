@@ -70,20 +70,6 @@
           "Microsoft.Extensions.DependencyInjection.Abstractions": "9.0.20"
         }
       },
-      "Compendium.Multitenancy": {
-        "type": "Transitive",
-        "resolved": "1.0.5-preview.8",
-        "contentHash": "teCHUlYY5r1KiQA/H00UCnZzJeBWRbf+lUMZDr8+/Ya6tJmFmbH+ToP1bemqUZkIxvyqrNjEvlgvsM7+O8H+9Q==",
-        "dependencies": {
-          "Compendium.Abstractions": "1.0.5-preview.8",
-          "Compendium.Core": "1.0.5-preview.8",
-          "Microsoft.Extensions.DependencyInjection": "9.0.20",
-          "Microsoft.Extensions.DependencyInjection.Abstractions": "9.0.20",
-          "Microsoft.Extensions.Http": "9.0.20",
-          "Microsoft.Extensions.Logging.Abstractions": "9.0.20",
-          "Microsoft.Extensions.Options": "9.0.20"
-        }
-      },
       "Dapper": {
         "type": "Transitive",
         "resolved": "2.1.35",
@@ -644,6 +630,7 @@
           "AiCs.Application": "[1.0.0, )",
           "Compendium.Adapters.PostgreSQL": "[1.0.2, )",
           "Compendium.Infrastructure": "[1.0.5-preview.8, )",
+          "Compendium.Multitenancy": "[1.0.5-preview.8, )",
           "Microsoft.Extensions.DependencyInjection.Abstractions": "[10.0.13, )",
           "Microsoft.Extensions.Hosting.Abstractions": "[10.0.13, )",
           "Microsoft.Extensions.Logging.Abstractions": "[10.0.13, )",
@@ -741,6 +728,21 @@
           "Serilog.Sinks.Console": "6.1.1",
           "Serilog.Sinks.File": "7.0.0",
           "Serilog.Sinks.Seq": "9.1.0"
+        }
+      },
+      "Compendium.Multitenancy": {
+        "type": "CentralTransitive",
+        "requested": "[1.0.5-preview.8, )",
+        "resolved": "1.0.5-preview.8",
+        "contentHash": "teCHUlYY5r1KiQA/H00UCnZzJeBWRbf+lUMZDr8+/Ya6tJmFmbH+ToP1bemqUZkIxvyqrNjEvlgvsM7+O8H+9Q==",
+        "dependencies": {
+          "Compendium.Abstractions": "1.0.5-preview.8",
+          "Compendium.Core": "1.0.5-preview.8",
+          "Microsoft.Extensions.DependencyInjection": "9.0.20",
+          "Microsoft.Extensions.DependencyInjection.Abstractions": "9.0.20",
+          "Microsoft.Extensions.Http": "9.0.20",
+          "Microsoft.Extensions.Logging.Abstractions": "9.0.20",
+          "Microsoft.Extensions.Options": "9.0.20"
         }
       },
       "Microsoft.Extensions.Caching.Abstractions": {

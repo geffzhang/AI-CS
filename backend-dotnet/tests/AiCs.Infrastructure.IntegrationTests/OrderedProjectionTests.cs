@@ -1,0 +1,297 @@
+using AiCs.Infrastructure;
+using AiCs.Infrastructure.Persistence;
+using Compendium.Abstractions.EventSourcing;
+using Compendium.Core.Domain.Events;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Npgsql;
+using System.Text.Json.Serialization;
+
+namespace AiCs.Infrastructure.IntegrationTests;
+
+[Collection(PostgreSqlTestCollection.Name)]
+public sealed class OrderedProjectionTests(PostgreSqlFixture fixture)
+{
+    [Fact]
+    public async Task CompetingWorkersAndDuplicateDeliveryApplyEachVersionOnce()
+    {
+        await using var first = await CreateServicesAsync(fixture.ConnectionString);
+        await using var second = await CreateServicesAsync(fixture.ConnectionString);
+        var streamId = $"projection-{Guid.NewGuid():N}";
+        await AppendAsync(
+            first,
+            streamId,
+            new ProjectionTestEvent(streamId, 1, "first"),
+            new ProjectionTestEvent(streamId, 2, "second"));
+
+        var firstWorker = first.GetRequiredService<OrderedProjectionWorker>();
+        var secondWorker = second.GetRequiredService<OrderedProjectionWorker>();
+        await Task.WhenAll(
+            firstWorker.ProcessStreamAsync(streamId),
+            secondWorker.ProcessStreamAsync(streamId));
+        await firstWorker.ProcessStreamAsync(streamId);
+
+        Assert.Equal(new long[] { 1, 2 }, await ReadProjectionVersionsAsync(first, streamId));
+        Assert.Equal(2, await ReadCursorAsync(first, streamId));
+        Assert.Equal(2, await ReadReceiptCountAsync(first, streamId));
+    }
+
+    [Fact]
+    public async Task VersionGapStopsProgressWithoutApplyingLaterEvents()
+    {
+        await using var services = await CreateServicesAsync(fixture.ConnectionString);
+        var streamId = $"projection-gap-{Guid.NewGuid():N}";
+        await AppendAsync(
+            services,
+            streamId,
+            new ProjectionTestEvent(streamId, 3, "third"),
+            new ProjectionTestEvent(streamId, 1, "first"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => services.GetRequiredService<OrderedProjectionWorker>().ProcessStreamAsync(streamId));
+
+        Assert.Empty(await ReadProjectionVersionsAsync(services, streamId));
+        Assert.Equal(0, await ReadCursorAsync(services, streamId));
+        Assert.Equal(0, await ReadReceiptCountAsync(services, streamId));
+    }
+
+    [Theory]
+    [InlineData(ProjectionWriteStage.ProjectionApplied)]
+    [InlineData(ProjectionWriteStage.ReceiptWritten)]
+    [InlineData(ProjectionWriteStage.CursorAdvanced)]
+    public async Task FailureAfterAnyTransactionalWriteRollsBackProjectionReceiptAndCursor(
+        ProjectionWriteStage failureStage)
+    {
+        await using var services = await CreateServicesAsync(
+            fixture.ConnectionString,
+            new ThrowingProjectionWriteInterceptor(failureStage));
+        var streamId = $"projection-rollback-{Guid.NewGuid():N}";
+        await AppendAsync(services, streamId, new ProjectionTestEvent(streamId, 1, "first"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => services.GetRequiredService<OrderedProjectionWorker>().ProcessStreamAsync(streamId));
+
+        Assert.Empty(await ReadProjectionVersionsAsync(services, streamId));
+        Assert.Equal(0, await ReadCursorAsync(services, streamId));
+        Assert.Equal(0, await ReadReceiptCountAsync(services, streamId));
+    }
+
+    [Fact]
+    public async Task NewWorkerRecoversAfterFailedTransactionAndRestart()
+    {
+        var streamId = $"projection-restart-{Guid.NewGuid():N}";
+        await using (var failed = await CreateServicesAsync(
+            fixture.ConnectionString,
+            new ThrowingProjectionWriteInterceptor(ProjectionWriteStage.ReceiptWritten)))
+        {
+            await AppendAsync(failed, streamId, new ProjectionTestEvent(streamId, 1, "first"));
+            await Assert.ThrowsAsync<InvalidOperationException>(
+                () => failed.GetRequiredService<OrderedProjectionWorker>().ProcessStreamAsync(streamId));
+        }
+
+        await using var restarted = await CreateServicesAsync(fixture.ConnectionString);
+        await restarted.GetRequiredService<OrderedProjectionWorker>().ProcessStreamAsync(streamId);
+
+        Assert.Equal(new long[] { 1 }, await ReadProjectionVersionsAsync(restarted, streamId));
+        Assert.Equal(1, await ReadCursorAsync(restarted, streamId));
+        Assert.Equal(1, await ReadReceiptCountAsync(restarted, streamId));
+    }
+
+    [Fact]
+    public async Task BarrierReadsPersistedCursorWithoutANotification()
+    {
+        await using var services = await CreateServicesAsync(fixture.ConnectionString);
+        var streamId = $"projection-barrier-{Guid.NewGuid():N}";
+        var worker = services.GetRequiredService<OrderedProjectionWorker>();
+        await worker.StartAsync(CancellationToken.None);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            await AppendAsync(services, streamId, new ProjectionTestEvent(streamId, 1, "first"));
+            var result = await services.GetRequiredService<ProjectionBarrier>()
+                .WaitAsync(streamId, 1, timeout.Token);
+
+            Assert.True(result.IsSuccess, result.Error?.Message);
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task CancelledBarrierReportsAppendedButUnconfirmedProjection()
+    {
+        await using var services = await CreateServicesAsync(fixture.ConnectionString);
+        var streamId = $"projection-cancelled-{Guid.NewGuid():N}";
+        await AppendAsync(services, streamId, new ProjectionTestEvent(streamId, 1, "first"));
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+
+        var result = await services.GetRequiredService<ProjectionBarrier>()
+            .WaitAsync(streamId, 1, cancellation.Token);
+
+        Assert.True(result.IsFailure);
+        Assert.Contains("appended", result.Error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("not confirmed", result.Error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static async Task<ServiceProvider> CreateServicesAsync(
+        string connectionString,
+        IProjectionWriteInterceptor? writeInterceptor = null)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddAiCsInfrastructure(connectionString, typeof(ProjectionTestEvent));
+        services.AddSingleton<IOrderedProjection, ProjectionTestProjection>();
+        if (writeInterceptor is not null)
+        {
+            services.Replace(ServiceDescriptor.Singleton(writeInterceptor));
+        }
+
+        var provider = services.BuildServiceProvider();
+        await provider.GetRequiredService<DatabaseInitializer>().InitializeAsync();
+        await using var connection = await provider.GetRequiredService<NpgsqlDataSource>()
+            .OpenConnectionAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            CREATE TABLE IF NOT EXISTS projection_test_events (
+                stream_id text NOT NULL,
+                stream_version bigint NOT NULL,
+                event_id uuid NOT NULL,
+                value text NOT NULL,
+                PRIMARY KEY (stream_id, stream_version)
+            )
+            """,
+            connection);
+        await command.ExecuteNonQueryAsync();
+        return provider;
+    }
+
+    private static async Task AppendAsync(ServiceProvider services, string streamId, params IDomainEvent[] events)
+    {
+        var result = await services.GetRequiredService<IEventStore>().AppendEventsAsync(streamId, events, 0);
+        Assert.True(result.IsSuccess, result.Error?.Message);
+    }
+
+    private static async Task<long[]> ReadProjectionVersionsAsync(ServiceProvider services, string streamId)
+    {
+        await using var connection = await services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync();
+        await using var command = new NpgsqlCommand(
+            "SELECT stream_version FROM projection_test_events WHERE stream_id = @streamId ORDER BY stream_version",
+            connection);
+        command.Parameters.AddWithValue("streamId", streamId);
+        await using var reader = await command.ExecuteReaderAsync();
+        var versions = new List<long>();
+        while (await reader.ReadAsync())
+        {
+            versions.Add(reader.GetInt64(0));
+        }
+
+        return versions.ToArray();
+    }
+
+    private static async Task<long> ReadCursorAsync(ServiceProvider services, string streamId)
+    {
+        await using var connection = await services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT COALESCE((
+                SELECT stream_version
+                FROM projection_cursors
+                WHERE projection_name = 'integration-test' AND stream_id = @streamId
+            ), 0)
+            """,
+            connection);
+        command.Parameters.AddWithValue("streamId", streamId);
+        return (long)(await command.ExecuteScalarAsync())!;
+    }
+
+    private static async Task<long> ReadReceiptCountAsync(ServiceProvider services, string streamId)
+    {
+        await using var connection = await services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT count(*)
+            FROM projection_event_receipts
+            WHERE projection_name = 'integration-test' AND stream_id = @streamId
+            """,
+            connection);
+        command.Parameters.AddWithValue("streamId", streamId);
+        return (long)(await command.ExecuteScalarAsync())!;
+    }
+
+    private sealed class ProjectionTestProjection : IOrderedProjection
+    {
+        public string Name => "integration-test";
+
+        public async Task ApplyAsync(
+            IDomainEvent domainEvent,
+            NpgsqlConnection connection,
+            NpgsqlTransaction transaction,
+            CancellationToken cancellationToken)
+        {
+            if (domainEvent is not ProjectionTestEvent testEvent)
+            {
+                return;
+            }
+
+            await using var command = new NpgsqlCommand(
+                """
+                INSERT INTO projection_test_events(stream_id, stream_version, event_id, value)
+                VALUES (@streamId, @streamVersion, @eventId, @value)
+                """,
+                connection,
+                transaction);
+            command.Parameters.AddWithValue("streamId", testEvent.AggregateId);
+            command.Parameters.AddWithValue("streamVersion", testEvent.AggregateVersion);
+            command.Parameters.AddWithValue("eventId", testEvent.EventId);
+            command.Parameters.AddWithValue("value", testEvent.Value);
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+    }
+
+    private sealed class ThrowingProjectionWriteInterceptor(ProjectionWriteStage failureStage)
+        : IProjectionWriteInterceptor
+    {
+        public Task AfterWriteAsync(
+            ProjectionWriteStage stage,
+            string projectionName,
+            string streamId,
+            long streamVersion,
+            CancellationToken cancellationToken)
+        {
+            if (stage == failureStage)
+            {
+                throw new InvalidOperationException($"Injected failure after {stage}.");
+            }
+
+            return Task.CompletedTask;
+        }
+    }
+
+    public sealed class ProjectionTestEvent : DomainEventBase
+    {
+        public ProjectionTestEvent(string aggregateId, long aggregateVersion, string value)
+            : base(aggregateId, "projection-test", aggregateVersion)
+        {
+            Value = value;
+        }
+
+        [JsonConstructor]
+        public ProjectionTestEvent(
+            Guid eventId,
+            string aggregateId,
+            string aggregateType,
+            DateTimeOffset occurredOn,
+            long aggregateVersion,
+            int eventVersion,
+            string value)
+            : base(eventId, aggregateId, aggregateType, occurredOn, aggregateVersion, eventVersion)
+        {
+            Value = value;
+        }
+
+        public string Value { get; }
+    }
+}

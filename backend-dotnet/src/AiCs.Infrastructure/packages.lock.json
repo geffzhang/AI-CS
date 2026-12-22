@@ -58,6 +58,21 @@
           "Serilog.Sinks.Seq": "9.1.0"
         }
       },
+      "Compendium.Multitenancy": {
+        "type": "Direct",
+        "requested": "[1.0.5-preview.8, )",
+        "resolved": "1.0.5-preview.8",
+        "contentHash": "teCHUlYY5r1KiQA/H00UCnZzJeBWRbf+lUMZDr8+/Ya6tJmFmbH+ToP1bemqUZkIxvyqrNjEvlgvsM7+O8H+9Q==",
+        "dependencies": {
+          "Compendium.Abstractions": "1.0.5-preview.8",
+          "Compendium.Core": "1.0.5-preview.8",
+          "Microsoft.Extensions.DependencyInjection": "9.0.20",
+          "Microsoft.Extensions.DependencyInjection.Abstractions": "9.0.20",
+          "Microsoft.Extensions.Http": "9.0.20",
+          "Microsoft.Extensions.Logging.Abstractions": "9.0.20",
+          "Microsoft.Extensions.Options": "9.0.20"
+        }
+      },
       "Microsoft.Extensions.DependencyInjection.Abstractions": {
         "type": "Direct",
         "requested": "[10.0.13, )",
@@ -121,20 +136,6 @@
         "dependencies": {
           "Compendium.Abstractions": "1.0.5-preview.8",
           "Microsoft.Extensions.DependencyInjection.Abstractions": "9.0.20"
-        }
-      },
-      "Compendium.Multitenancy": {
-        "type": "Transitive",
-        "resolved": "1.0.5-preview.8",
-        "contentHash": "teCHUlYY5r1KiQA/H00UCnZzJeBWRbf+lUMZDr8+/Ya6tJmFmbH+ToP1bemqUZkIxvyqrNjEvlgvsM7+O8H+9Q==",
-        "dependencies": {
-          "Compendium.Abstractions": "1.0.5-preview.8",
-          "Compendium.Core": "1.0.5-preview.8",
-          "Microsoft.Extensions.DependencyInjection": "9.0.20",
-          "Microsoft.Extensions.DependencyInjection.Abstractions": "9.0.20",
-          "Microsoft.Extensions.Http": "9.0.20",
-          "Microsoft.Extensions.Logging.Abstractions": "9.0.20",
-          "Microsoft.Extensions.Options": "9.0.20"
         }
       },
       "Dapper": {

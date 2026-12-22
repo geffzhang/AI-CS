@@ -9,6 +9,7 @@
     <PackageVersion Include="Compendium.Core" Version="1.0.5-preview.8" />
     <PackageVersion Include="Compendium.Infrastructure" Version="1.0.5-preview.8" />
     <PackageVersion Include="Compendium.Adapters.PostgreSQL" Version="1.0.2" />
+    <PackageVersion Include="Compendium.Multitenancy" Version="1.0.5-preview.8" />
     <PackageVersion Include="Compendium.Adapters.Pgvector" Version="1.0.0-preview.0" />
     <PackageVersion Include="Compendium.Adapters.Supabase" Version="1.1.0-preview.4" />
     <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.13" />
