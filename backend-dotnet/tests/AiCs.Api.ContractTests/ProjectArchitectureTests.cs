@@ -37,7 +37,10 @@ public sealed class ProjectArchitectureTests
 
     private static string[] ProjectReferences(XDocument project) =>
         project.Descendants("ProjectReference")
-            .Select(reference => Path.GetFileName(reference.Attribute("Include")?.Value
-                ?? throw new InvalidDataException("ProjectReference is missing Include.")))
+            .Select(reference => Path.GetFileName(
+                (reference.Attribute("Include")?.Value
+                    ?? throw new InvalidDataException("ProjectReference is missing Include."))
+                .Replace('\\', Path.DirectorySeparatorChar)
+                .Replace('/', Path.DirectorySeparatorChar)))
             .ToArray();
 }
