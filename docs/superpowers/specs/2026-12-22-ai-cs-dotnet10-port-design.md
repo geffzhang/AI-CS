@@ -22,10 +22,13 @@
 | `Compendium.Adapters.Supabase` | `1.1.0-preview.4` |
 | `Compendium.Adapters.Pgvector` | `1.0.0-preview.0` |
 | `Compendium.Adapters.PostgreSQL` | `1.0.2`，Compendium 仓库包版本表当前固定值 |
+| `Microsoft.Extensions.AI` | `11.1.0` |
 
 Supabase 与 Pgvector 包可在 NuGet.org 查到。当前开发环境只配置 Huawei NuGet 镜像；实现时必须确认目标后端能从可用源还原这些版本，不得加入任何私有 feed 凭据。
 
 Supabase adapter 实现 Supabase Storage 的 `IObjectStore`，不是关系数据库 CRUD adapter。Pgvector 实现向量存储 `IVectorStore`。Supabase Postgres 上的业务事件存储由 Compendium PostgreSQL adapter 提供；应用还需维护查询投影。
+
+AI 对话与 Embedding 使用 `Microsoft.Extensions.AI` 11.1.0：业务服务依赖 `IChatClient` 和 `IEmbeddingGenerator<string, Embedding<float>>`，图像生成在供应商支持时通过该版本的实验性 `IImageGenerator` 接入。不引用 `Compendium.Abstractions.AI` 作为 AI/Embedding 主抽象。为保留 AI-CS 可配置的 OpenAI-compatible API URL、模型、key 和 adapter config，供应商传输实现必须适配 MEAI 接口，并覆盖图像内容、工具调用、流式和已有错误语义。
 
 每次开始实现前检查 Go/Compendium 参照锁；如锁定 commit 漂移，先作显式决策，不能混用修订版。
 
@@ -48,7 +51,7 @@ Supabase adapter 实现 Supabase Storage 的 `IObjectStore`，不是关系数据
 - **Compendium Core/Application**：领域模型、命令/查询处理、事件和 `Result<T>/Error`。
 - **事件存储**：Compendium PostgreSQL adapter 将 Supabase Postgres 作为唯一业务写入真相。
 - **查询投影**：应用维护可重建的 Postgres 查询模型；列表、筛选、分页、分析和工作台 API 从投影读取，不扫描全事件流。
-- **基础设施**：Supabase Storage 文件对象、Pgvector 嵌入/检索、AI/Embedding/Serper/SMTP/GeoIP 客户端、WebSocket Hub 和可选 Redis 广播。
+- **基础设施**：Supabase Storage 文件对象、Pgvector 嵌入/检索、MEAI `IChatClient`/`IEmbeddingGenerator`/（支持时）`IImageGenerator`、Serper/SMTP/GeoIP 客户端、WebSocket Hub 和可选 Redis 广播。
 
 事件溯源涵盖所有持久业务状态：用户/权限、会话/消息、AI/Embedding/Prompt/邮件配置、FAQ、知识库、文档、分段和可变平台配置。日志、分析汇总、在线连接状态、embedding 与投影属于运行态或可重建派生数据，不作为第二份业务真相。该产品保持单站点语义，不新增多租户行为。
 
@@ -93,7 +96,7 @@ Supabase adapter 实现 Supabase Storage 的 `IObjectStore`，不是关系数据
 1. 运行锁定 Go commit 的测试，并用黑盒驱动记录业务行为；C# 领域测试覆盖权限、默认值、状态转换、并发和错误结果。
 2. HTTP 差分 corpus：路径、方法、状态码、JSON 字段、错误负载、请求默认值。
 3. WebSocket 线路测试：鉴权拒绝、帧结构、事件顺序、心跳及重连。
-4. 假 AI/Embedding/Serper/SMTP 传输测试：请求字段、默认值、出站线路和失败行为。
+4. 通过 MEAI 接口注入假 Chat/Embedding/Image 客户端，并用假 Serper/SMTP 传输验证请求字段、默认值、工具/多模态数据、出站线路和失败行为。
 5. Testcontainers Postgres + pgvector：事件并发、重放、投影重建、删除/密码学擦除、向量检索。
 6. Supabase Storage 使用可控 HTTP fake 验证上传/读取/删除；测试不依赖真实 Supabase 账户或服务密钥。
 7. 将现有 Next.js 前端连到 .NET Host 做端到端 smoke；Go 参照继续运行。
@@ -125,6 +128,7 @@ Supabase adapter 实现 Supabase Storage 的 `IObjectStore`，不是关系数据
 ## 不在范围内
 
 - Next.js 前端改写。
+- 把 AI/Embedding 转回 `Compendium.Abstractions.AI`；该后端使用 MEAI 作为标准 AI 交换接口。
 - 从 MySQL/Milvus 导入历史数据。
 - 部署到真实 Supabase 项目或提交任何密钥。
 - 自动追踪锁定 commit 之后的 Go 上游变化。
