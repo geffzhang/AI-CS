@@ -13,7 +13,7 @@ namespace AiCs.Infrastructure.IntegrationTests;
 public sealed class OrderedProjectionTests(PostgreSqlFixture fixture)
 {
     [Fact]
-    public async Task CompetingWorkersAndDuplicateDeliveryApplyEachVersionOnce()
+    public async Task CompetingWorkersApplyEachVersionOnce()
     {
         await using var first = await CreateServicesAsync(fixture.ConnectionString);
         await using var second = await CreateServicesAsync(fixture.ConnectionString);
@@ -29,11 +29,72 @@ public sealed class OrderedProjectionTests(PostgreSqlFixture fixture)
         await Task.WhenAll(
             firstWorker.ProcessStreamAsync(streamId),
             secondWorker.ProcessStreamAsync(streamId));
-        await firstWorker.ProcessStreamAsync(streamId);
 
         Assert.Equal(new long[] { 1, 2 }, await ReadProjectionVersionsAsync(first, streamId));
         Assert.Equal(2, await ReadCursorAsync(first, streamId));
         Assert.Equal(2, await ReadReceiptCountAsync(first, streamId));
+    }
+
+    [Fact]
+    public async Task MatchingReceiptSkipsPriorProjectionEffectAndAdvancesCursor()
+    {
+        await using var services = await CreateServicesAsync(fixture.ConnectionString);
+        var streamId = $"projection-duplicate-{Guid.NewGuid():N}";
+        var domainEvent = new ProjectionTestEvent(streamId, 1, "already-applied");
+        await AppendAsync(services, streamId, domainEvent);
+        var storedEvent = await ReadStoredEventAsync(services, streamId);
+        await SeedPriorProjectionEffectAndReceiptAsync(
+            services,
+            streamId,
+            storedEvent.EventId,
+            storedEvent.EventId,
+            "already-applied");
+
+        Assert.Equal(0, await ReadCursorAsync(services, streamId));
+
+        await services.GetRequiredService<OrderedProjectionWorker>().ProcessStreamAsync(streamId);
+
+        Assert.Equal(new long[] { 1 }, await ReadProjectionVersionsAsync(services, streamId));
+        Assert.Equal(
+            new ProjectionRow(storedEvent.EventId, 1, "already-applied"),
+            await ReadProjectionRowAsync(services, streamId, 1));
+        Assert.Equal(1, await ReadCursorAsync(services, streamId));
+        Assert.Equal(1, await ReadReceiptCountAsync(services, streamId));
+        Assert.Equal(
+            new ProjectionReceipt("integration-test", storedEvent.EventId, streamId, 1),
+            await ReadProjectionReceiptAsync(services, streamId));
+    }
+
+    [Fact]
+    public async Task ReceiptWithDifferentEventIdFailsAndPreservesProjectionState()
+    {
+        await using var services = await CreateServicesAsync(fixture.ConnectionString);
+        var streamId = $"projection-receipt-mismatch-{Guid.NewGuid():N}";
+        var domainEvent = new ProjectionTestEvent(streamId, 1, "already-applied");
+        await AppendAsync(services, streamId, domainEvent);
+        var storedEvent = await ReadStoredEventAsync(services, streamId);
+        var mismatchedReceiptEventId = Guid.NewGuid();
+        Assert.NotEqual(storedEvent.EventId, mismatchedReceiptEventId);
+        await SeedPriorProjectionEffectAndReceiptAsync(
+            services,
+            streamId,
+            storedEvent.EventId,
+            mismatchedReceiptEventId,
+            "already-applied");
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => services.GetRequiredService<OrderedProjectionWorker>().ProcessStreamAsync(streamId));
+
+        Assert.Contains("Projection receipt mismatch", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(new long[] { 1 }, await ReadProjectionVersionsAsync(services, streamId));
+        Assert.Equal(
+            new ProjectionRow(storedEvent.EventId, 1, "already-applied"),
+            await ReadProjectionRowAsync(services, streamId, 1));
+        Assert.Equal(0, await ReadCursorAsync(services, streamId));
+        Assert.Equal(1, await ReadReceiptCountAsync(services, streamId));
+        Assert.Equal(
+            new ProjectionReceipt("integration-test", mismatchedReceiptEventId, streamId, 1),
+            await ReadProjectionReceiptAsync(services, streamId));
     }
 
     [Fact]
@@ -174,6 +235,42 @@ public sealed class OrderedProjectionTests(PostgreSqlFixture fixture)
         Assert.True(result.IsSuccess, result.Error?.Message);
     }
 
+    private static async Task<IDomainEvent> ReadStoredEventAsync(ServiceProvider services, string streamId)
+    {
+        var result = await services.GetRequiredService<IEventStore>()
+            .GetEventsInRangeAsync(streamId, 1, 1);
+        Assert.True(result.IsSuccess, result.Error?.Message);
+        return Assert.Single(result.Value);
+    }
+
+    private static async Task SeedPriorProjectionEffectAndReceiptAsync(
+        ServiceProvider services,
+        string streamId,
+        Guid effectEventId,
+        Guid receiptEventId,
+        string value)
+    {
+        await using var connection = await services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            INSERT INTO projection_test_events(stream_id, stream_version, event_id, value)
+            VALUES (@streamId, 1, @effectEventId, @value);
+            INSERT INTO projection_event_receipts(projection_name, event_id, stream_id, stream_version)
+            VALUES ('integration-test', @receiptEventId, @streamId, 1);
+            INSERT INTO projection_cursors(projection_name, stream_id, stream_version)
+            VALUES ('integration-test', @streamId, 0)
+            """,
+            connection,
+            transaction);
+        command.Parameters.AddWithValue("streamId", streamId);
+        command.Parameters.AddWithValue("effectEventId", effectEventId);
+        command.Parameters.AddWithValue("receiptEventId", receiptEventId);
+        command.Parameters.AddWithValue("value", value);
+        await command.ExecuteNonQueryAsync();
+        await transaction.CommitAsync();
+    }
+
     private static async Task<long[]> ReadProjectionVersionsAsync(ServiceProvider services, string streamId)
     {
         await using var connection = await services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync();
@@ -189,6 +286,27 @@ public sealed class OrderedProjectionTests(PostgreSqlFixture fixture)
         }
 
         return versions.ToArray();
+    }
+
+    private static async Task<ProjectionRow?> ReadProjectionRowAsync(
+        ServiceProvider services,
+        string streamId,
+        long streamVersion)
+    {
+        await using var connection = await services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT event_id, stream_version, value
+            FROM projection_test_events
+            WHERE stream_id = @streamId AND stream_version = @streamVersion
+            """,
+            connection);
+        command.Parameters.AddWithValue("streamId", streamId);
+        command.Parameters.AddWithValue("streamVersion", streamVersion);
+        await using var reader = await command.ExecuteReaderAsync();
+        return await reader.ReadAsync()
+            ? new ProjectionRow(reader.GetGuid(0), reader.GetInt64(1), reader.GetString(2))
+            : null;
     }
 
     private static async Task<long> ReadCursorAsync(ServiceProvider services, string streamId)
@@ -207,6 +325,25 @@ public sealed class OrderedProjectionTests(PostgreSqlFixture fixture)
         return (long)(await command.ExecuteScalarAsync())!;
     }
 
+    private static async Task<ProjectionReceipt?> ReadProjectionReceiptAsync(
+        ServiceProvider services,
+        string streamId)
+    {
+        await using var connection = await services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT projection_name, event_id, stream_id, stream_version
+            FROM projection_event_receipts
+            WHERE projection_name = 'integration-test' AND stream_id = @streamId
+            """,
+            connection);
+        command.Parameters.AddWithValue("streamId", streamId);
+        await using var reader = await command.ExecuteReaderAsync();
+        return await reader.ReadAsync()
+            ? new ProjectionReceipt(reader.GetString(0), reader.GetGuid(1), reader.GetString(2), reader.GetInt64(3))
+            : null;
+    }
+
     private static async Task<long> ReadReceiptCountAsync(ServiceProvider services, string streamId)
     {
         await using var connection = await services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync();
@@ -220,6 +357,14 @@ public sealed class OrderedProjectionTests(PostgreSqlFixture fixture)
         command.Parameters.AddWithValue("streamId", streamId);
         return (long)(await command.ExecuteScalarAsync())!;
     }
+
+    private sealed record ProjectionRow(Guid EventId, long StreamVersion, string Value);
+
+    private sealed record ProjectionReceipt(
+        string ProjectionName,
+        Guid EventId,
+        string StreamId,
+        long StreamVersion);
 
     private sealed class ProjectionTestProjection : IOrderedProjection
     {
