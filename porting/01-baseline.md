@@ -13,7 +13,7 @@
 | POST | `/admin/users` | 200 `{message,user}`；必填用户名、口令与 `admin`/`agent` 角色，重复名称或无效权限 400 |
 | PUT | `/admin/users/{id}` | 200 `{message,user}`；可改角色、权限、昵称、邮箱和 `receive_ai_conversations` |
 | DELETE | `/admin/users/{id}` | 200 `{message,transferred_ai_configs}`；不存在 404，当前用户和管理员不能通过此接口删除 |
-| PUT | `/admin/users/{id}/password` | 200 `密码更新成功`；管理员口令只由环境/数据库维护，目标是其他用户时管理员可不提供旧口令，新的非空口令才生效 |
+| PUT | `/admin/users/{id}/password` | 200 `密码更新成功`；管理员口令只由环境/数据库维护，目标是其他用户时管理员可省略旧口令，提供错误旧口令也不阻止管理员重置。两种重置分别注入不同新口令，紧接验证新口令登录成功、旧口令失败 |
 | POST | `/admin/agents` | 200 `{message,user_id,username,role}`；空角色默认 `agent`；请求 `permissions` 不传给旧创建服务 |
 | GET | `/agent/profile/{user_id}` | 200 资料对象；非本人 403，非法 ID 400，已删除账号的有效旧 token 请求本人资料返回 500 `用户不存在` |
 | PUT | `/agent/profile/{user_id}` | 200 更新后资料对象；与 GET 同样的本人限制，错误参数 400 |

@@ -6,5 +6,29 @@
   },
   "compendium": {
     "commit": "c638eb2f2872335f4effcad4d7baabe2d81a1996"
+  },
+  "identityCases": {
+    "auth": [
+      "login-empty", "login-missing-password", "login-invalid-type", "login-unknown-user",
+      "login-wrong-password", "login-admin"
+    ],
+    "users": [
+      "admin-no-token", "admin-ignore-user-id", "admin-fresh-list", "admin-query-token",
+      "admin-bad-user-id", "create-user-empty", "create-user-invalid-role", "create-user-missing-role",
+      "create-user", "create-duplicate-case", "create-duplicate-accent", "login-case-fold",
+      "login-accent-fold", "agent-cannot-list", "bearer-wins", "bearer-denial-wins",
+      "agent-header-wins", "agent-header-denial-wins", "create-agent", "admin-list",
+      "admin-invalid-permission", "admin-update-user", "get-updated-user", "password-admin-protected",
+      "password-admin-reset-without-old", "login-first-reset-password", "login-before-first-reset-password",
+      "password-admin-reset-ignores-old", "login-second-reset-password", "login-before-second-reset-password",
+      "password-empty-new", "password-update", "get-user-after-password", "login-old-password", "login-new-password"
+    ],
+    "profile": [
+      "profile-before-update", "profile-not-self", "profile-update-not-self", "profile-update",
+      "profile-after-update", "get-user-after-profile", "delete-current-admin", "delete-user",
+      "get-deleted-user", "profile-deleted-user", "login-deleted-user", "delete-second",
+      "logout", "token-after-logout", "logout-anonymous"
+    ],
+    "health": ["health-ok", "health-provider-error", "health-metrics"]
   }
 }

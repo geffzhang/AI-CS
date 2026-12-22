@@ -2,27 +2,88 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidateSet('Record', 'Verify')][string]$Mode,
-    [Parameter(Mandatory)][uri]$BaseUri,
+    [string]$BaseUri,
     [string]$CorpusPath = (Join-Path $PSScriptRoot 'corpus'),
     [string]$CompendiumPath = (Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'Compendium')
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+$script:failure = $null
+$script:context = $null
 
 function Assert($condition, [string]$message) {
-    if (-not $condition) { throw $message }
+    if (-not $condition) {
+        $script:failure = $message
+        throw 'Identity fixture assertion failed.'
+    }
+}
+
+function Assert-NoSecret([string]$text, [string]$source, [string]$allowedToken = '') {
+    foreach ($secret in $sensitive) {
+        if ($allowedToken -and $secret -ceq $allowedToken -and $text -ceq $allowedToken) { continue }
+        Assert (-not $text.Contains($secret, [StringComparison]::Ordinal)) "Runtime secret in $source (redacted)."
+    }
+}
+
+function Confirm-JsonElement($element, [string]$source, [string]$token = '', [bool]$root = $true) {
+    switch ($element.ValueKind) {
+        Object {
+            $keys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            foreach ($property in $element.EnumerateObject()) {
+                Assert ($keys.Add($property.Name)) "Duplicate JSON object key in $source (redacted)."
+                Assert-NoSecret $property.Name $source
+                if ($root -and $token -and $property.Name -ceq 'ws_token' -and $property.Value.ValueKind -eq 'String') {
+                    Assert-NoSecret ($property.Value.GetString()) $source $token
+                } else {
+                    Confirm-JsonElement $property.Value $source $token $false
+                }
+            }
+        }
+        Array {
+            foreach ($item in $element.EnumerateArray()) { Confirm-JsonElement $item $source $token $false }
+        }
+        String {
+            $value = $element.GetString()
+            Assert-NoSecret $value $source
+            Assert (-not $token -or -not $value.Contains($token, [StringComparison]::Ordinal)) "Runtime secret in $source (redacted)."
+        }
+    }
+    if ($element.ValueKind -eq 'Object' -and $token) {
+        foreach ($property in $element.EnumerateObject()) {
+            Assert (-not $property.Name.Contains($token, [StringComparison]::Ordinal)) "Runtime secret in $source (redacted)."
+        }
+    }
+}
+
+function Read-StrictJson([string]$json, [string]$source, [bool]$allowLoginToken = $false) {
+    $options = [System.Text.Json.JsonDocumentOptions]::new()
+    $options.MaxDepth = 30
+    try { $document = [System.Text.Json.JsonDocument]::Parse($json, $options) }
+    catch { Assert $false "Invalid JSON in $source (redacted)." }
+    try {
+        $root = $document.RootElement
+        $candidate = ''
+        if ($allowLoginToken -and $root.ValueKind -eq 'Object') {
+            foreach ($property in $root.EnumerateObject()) {
+                if ($property.Name -ceq 'ws_token' -and $property.Value.ValueKind -eq 'String') {
+                    $candidate = $property.Value.GetString()
+                }
+            }
+        }
+        Confirm-JsonElement $root $source $candidate
+        try { return ,(ConvertFrom-Json -InputObject $json -AsHashtable -NoEnumerate -DateKind String) }
+        catch { Assert $false "Invalid JSON in $source (redacted)." }
+    } finally { $document.Dispose() }
 }
 
 function Read-JsonLines([string]$file) {
     $number = 0
     foreach ($line in [IO.File]::ReadLines($file)) {
         $number++
-        try {
-            $row = ConvertFrom-Json -InputObject $line -AsHashtable -NoEnumerate -DateKind String
-            Assert ($row -is [System.Collections.IDictionary]) 'Expected a JSON object.'
-            $row
-        } catch { throw "Invalid JSONL in $(Split-Path $file -Leaf), line $number." }
+        $row = Read-StrictJson $line "$(Split-Path $file -Leaf), line $number"
+        Assert ($row -is [System.Collections.IDictionary]) 'Expected a JSON object.'
+        $row
     }
 }
 
@@ -32,10 +93,25 @@ function Invoke-Git([string]$repo, [string[]]$arguments) {
     $result
 }
 
+function Read-FixtureLine($process, [int]$seconds) {
+    $read = $process.StandardOutput.ReadLineAsync()
+    Assert ($read.Wait([TimeSpan]::FromSeconds($seconds))) 'Pinned Go fixture timed out.'
+    $line = $read.GetAwaiter().GetResult()
+    if ($line -cin @('failed: local Docker / timezone', 'failed: pinned Go build', 'failed: disposable MySQL',
+        'failed: pinned listener startup', 'failed: live fixture attestation')) {
+        Assert $false "Pinned Go fixture $line."
+    }
+    Assert ($line -and -not $process.HasExited) 'Pinned Go fixture failed (child output suppressed).'
+    $line
+}
+
+function New-FixtureSecret {
+    [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
+}
+
 function Confirm-Reference {
     $root = Split-Path $PSScriptRoot
-    $lock = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'reference-lock.json') |
-        ConvertFrom-Json -AsHashtable
+    $lock = Read-StrictJson ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'reference-lock.json'))) 'reference lock'
     $commit = $lock.go.commit
     Assert ($commit -ceq '19b298db1d7e47f5532ddcea6051c2e9e3f2988d' -and
         $lock.go.repository -ceq 'geffzhang/AI-CS' -and
@@ -48,6 +124,7 @@ function Confirm-Reference {
     Invoke-Git $root @('diff', '--cached', '--quiet', $commit, '--', 'backend')
     $untracked = Invoke-Git $root @('ls-files', '--others', '--', 'backend')
     Assert (-not ($untracked -match '\.go(?:["]?)$')) 'Untracked Go source in the reference backend.'
+    return $lock
 }
 
 function Is-Integer($value) {
@@ -82,7 +159,7 @@ function Confirm-Token($body, $id, [long]$before, [long]$after) {
     Assert ($token -is [string] -and (Is-Integer $expiry) -and
         $expiry -ge ($before + 86400) -and $expiry -le ($after + 86400)) 'Invalid token type or 24-hour expiry.'
     $payload = To-Base64Url ([Text.Encoding]::UTF8.GetBytes("${id}:${expiry}"))
-    $mac = [Security.Cryptography.HMACSHA256]::new([Text.Encoding]::UTF8.GetBytes($env:ENCRYPTION_KEY))
+    $mac = [Security.Cryptography.HMACSHA256]::new([Text.Encoding]::UTF8.GetBytes($signingKey))
     try { $signature = To-Base64Url ($mac.ComputeHash([Text.Encoding]::ASCII.GetBytes($payload))) }
     finally { $mac.Dispose() }
     Assert ([Security.Cryptography.CryptographicOperations]::FixedTimeEquals(
@@ -95,7 +172,7 @@ function Read-Timestamp($value, [string]$location) {
     Assert ($value -is [string] -and
         $value -cmatch '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{0,2}[1-9])?\+08:00$') "$location must be RFC3339 at +08:00 with canonical millisecond precision."
     try { [DateTimeOffset]::Parse($value, [Globalization.CultureInfo]::InvariantCulture) }
-    catch { throw "$location must be a valid calendar timestamp." }
+    catch { Assert $false "$location must be a valid calendar timestamp." }
 }
 
 function Normalize-Body($value, [string]$path, [DateTimeOffset]$finished) {
@@ -170,6 +247,11 @@ function Difference([string]$path, [string]$expected, [string]$actual) {
     $issues.Add("$context $path expected=$expected actual=$actual")
 }
 
+function Get-FieldPath([string]$path, [string]$key) {
+    if ($key -cmatch '^[A-Za-z_][A-Za-z0-9_]{0,63}$') { return "$path.$key" }
+    return "$path.<field redacted>"
+}
+
 function Compare-Json($expected, $actual, [string]$path) {
     $kind = Json-Type $expected
     $other = Json-Type $actual
@@ -177,11 +259,12 @@ function Compare-Json($expected, $actual, [string]$path) {
         Difference $path "$kind $(Safe-Value $expected)" "$other $(Safe-Value $actual)"
     } elseif ($kind -eq 'object') {
         foreach ($key in $expected.Keys) {
-            if ($key -cnotin $actual.Keys) { Difference "$path.$key" (Safe-Value $expected[$key]) '<missing>' }
-            else { Compare-Json $expected[$key] $actual[$key] "$path.$key" }
+            $child = Get-FieldPath $path $key
+            if ($key -cnotin $actual.Keys) { Difference $child (Safe-Value $expected[$key]) '<missing>' }
+            else { Compare-Json $expected[$key] $actual[$key] $child }
         }
         foreach ($key in $actual.Keys) {
-            if ($key -cnotin $expected.Keys) { Difference "$path.$key" '<missing>' (Safe-Value $actual[$key]) }
+            if ($key -cnotin $expected.Keys) { Difference (Get-FieldPath $path $key) '<missing>' (Safe-Value $actual[$key]) }
         }
     } elseif ($kind -eq 'array') {
         $common = [Math]::Min($expected.Length, $actual.Length)
@@ -201,7 +284,7 @@ function Invoke-Scenario($scenario, [string]$prefix) {
         Require-Id $id 'Request identity'
         $actualPath = $actualPath.Replace($match.Value, [string]$id)
     }
-    $uri = [uri]::new($BaseUri, $actualPath)
+    $uri = [uri]::new($origin, $actualPath)
     if ($scenario.Contains('query')) {
         $builder = [UriBuilder]::new($uri)
         $builder.Query = 'ws_token=' + [uri]::EscapeDataString($state.tokens[$scenario.query])
@@ -223,13 +306,13 @@ function Invoke-Scenario($scenario, [string]$prefix) {
         try {
             $response = $client.Send($request)
             $raw = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-        } catch { throw 'Network request failed or exceeded its time/size limit.' }
+        } catch { Assert $false 'Network request failed or exceeded its time/size limit.' }
         $finished = [DateTimeOffset]::UtcNow
         $media = [string]$response.Content.Headers.ContentType
         $status = [int]$response.StatusCode
+        Assert-NoSecret $media 'response headers'
         Assert ($media -cmatch '^application/json(?:;|$)') "At $.content_type: expected JSON; actual non-JSON (redacted), status $status."
-        try { $body = ConvertFrom-Json -InputObject $raw -AsHashtable -NoEnumerate -DateKind String }
-        catch { throw 'Response contains invalid JSON.' }
+        $body = Read-StrictJson $raw 'response' ($status -eq 200 -and $scenario.Contains('token'))
         if ($status -eq 200 -and $scenario.Contains('bind')) {
             $alias = $scenario.bind
             $value = if ($body.Contains('user')) { $body.user.id } else { $body.user_id }
@@ -247,6 +330,7 @@ function Invoke-Scenario($scenario, [string]$prefix) {
             $token = Confirm-Token $body $id ($before.ToUnixTimeSeconds()) ($finished.ToUnixTimeSeconds())
             $state.tokens[$scenario.token] = $token
             $sensitive.Add($token)
+            Assert-NoSecret $media 'response headers'
             $body.Remove('ws_token')
             $body.ws_token_exp = '@24h'
         }
@@ -264,10 +348,6 @@ function Invoke-Scenario($scenario, [string]$prefix) {
             "@id:$alias"
         }
         $row = [ordered]@{ case = $prefix + '/' + $scenario.case; method = $request.Method.Method; path = $wirePath; status = $status; content_type = $media; body = $normalized }
-        $wire = ConvertTo-Json -InputObject $row -Depth 30 -Compress
-        foreach ($secret in $sensitive) {
-            Assert (-not $wire.Contains($secret, [StringComparison]::Ordinal)) 'A runtime credential was present in the normalized response.'
-        }
         return $row
     } finally {
         if ($null -ne $response) { $response.Dispose() }
@@ -277,26 +357,41 @@ function Invoke-Scenario($scenario, [string]$prefix) {
 
 $handler = $null
 $client = $null
+$fixture = $null
 try {
-    Assert ($BaseUri.IsAbsoluteUri -and $BaseUri.Scheme -ceq 'http' -and
-        $BaseUri.Host -cin @('127.0.0.1', '[::1]') -and $BaseUri.Port -ge 1024 -and
-        $BaseUri.AbsolutePath -ceq '/' -and -not $BaseUri.UserInfo -and -not $BaseUri.Query -and
-        -not $BaseUri.Fragment) 'BaseUri must be a literal HTTP loopback origin on an unprivileged port.'
-    Confirm-Reference
-    Assert ($env:IDENTITY_DIFF_DISPOSABLE -ceq '1') 'Set IDENTITY_DIFF_DISPOSABLE=1 only for a newly reset test instance.'
+    $managed = -not $PSBoundParameters.ContainsKey('BaseUri')
+    Assert ($Mode -ne 'Record' -or ($managed -and -not $PSBoundParameters.ContainsKey('CorpusPath'))) 'Record does not accept BaseUri or CorpusPath; it owns the pinned Go fixture and canonical corpus.'
+    $origin = $null
     $inputs = @{ adminName = 'identity-fixture-admin'; adminPassword = $env:ADMIN_PASSWORD
         agentPassword = $env:IDENTITY_DIFF_AGENT_PASSWORD; newPassword = $env:IDENTITY_DIFF_NEW_PASSWORD
-        wrongPassword = $env:IDENTITY_DIFF_WRONG_PASSWORD }
+        wrongPassword = $env:IDENTITY_DIFF_WRONG_PASSWORD; reset1Password = $env:IDENTITY_DIFF_RESET1_PASSWORD
+        reset2Password = $env:IDENTITY_DIFF_RESET2_PASSWORD }
+    $signingKey = $env:ENCRYPTION_KEY
     $sensitive = [Collections.Generic.List[string]]::new()
-    foreach ($name in @('adminPassword', 'agentPassword', 'newPassword', 'wrongPassword')) {
+    if ($managed) {
+        $signingKey = New-FixtureSecret
+        $dbRoot = New-FixtureSecret
+        $dbPassword = New-FixtureSecret
+        $embeddingKey = New-FixtureSecret
+        $sensitive.AddRange([string[]]@($dbRoot, $dbPassword, $embeddingKey))
+    } else {
+        Assert ([uri]::TryCreate($BaseUri, [UriKind]::Absolute, [ref]$origin) -and $origin.Scheme -ceq 'http' -and
+            $origin.Host -cin @('127.0.0.1', '[::1]') -and $origin.Port -ge 1024 -and
+            $origin.AbsolutePath -ceq '/' -and -not $origin.UserInfo -and -not $origin.Query -and
+            -not $origin.Fragment) 'BaseUri must be a literal HTTP loopback origin on an unprivileged port.'
+        Assert ($env:IDENTITY_DIFF_DISPOSABLE -ceq '1') 'External Verify requires a newly reset test instance (IDENTITY_DIFF_DISPOSABLE=1).'
+    }
+    foreach ($name in @('adminPassword', 'agentPassword', 'newPassword', 'wrongPassword', 'reset1Password', 'reset2Password')) {
+        if ($managed) { $inputs[$name] = New-FixtureSecret }
         $secret = $inputs[$name]
         Assert ($secret -and [Text.Encoding]::UTF8.GetByteCount($secret) -in (12..72) -and
             $secret -cmatch '^[A-Za-z0-9_-]+$' -and $secret -cnotin $sensitive) "Inject distinct disposable fixture value: $name."
         $sensitive.Add($secret)
     }
-    Assert ($env:ENCRYPTION_KEY -and ($env:ENCRYPTION_KEY -cmatch '^[0-9A-Fa-f]{64}$' -or
-        [Text.Encoding]::UTF8.GetByteCount($env:ENCRYPTION_KEY) -eq 32)) 'Inject a disposable ENCRYPTION_KEY.'
-    $sensitive.Add($env:ENCRYPTION_KEY)
+    Assert ($signingKey -and ($signingKey -cmatch '^[0-9A-Fa-f]{64}$' -or
+        [Text.Encoding]::UTF8.GetByteCount($signingKey) -eq 32)) 'Inject a disposable ENCRYPTION_KEY.'
+    $sensitive.Add($signingKey)
+    $lock = Confirm-Reference
     $groups = @('auth', 'users', 'profile', 'health')
     $required = @('GET /health', 'GET /health/metrics', 'POST /login', 'POST /logout',
         'GET /admin/users', 'GET /admin/users/@id', 'POST /admin/users', 'PUT /admin/users/@id',
@@ -311,6 +406,9 @@ try {
         $dir = Join-Path $CorpusPath $group
         $scenarios[$group] = @(Read-JsonLines (Join-Path $dir 'scenarios.jsonl'))
         Assert ($scenarios[$group].Length -gt 0) "Empty scenario corpus: $group."
+        $pinned = @($lock.identityCases[$group])
+        $selected = @($scenarios[$group] | ForEach-Object { $_.case })
+        Assert ($selected.Length -eq $pinned.Length -and -not (Compare-Object $pinned $selected -CaseSensitive)) "Required scenario case set differs: $group."
         $recorded[$group] = [Collections.Generic.List[object]]::new()
         foreach ($case in $scenarios[$group]) {
             Assert ($case.case -cmatch '^[a-z0-9-]+$' -and -not $cases.ContainsKey($case.case)) 'Invalid or duplicate scenario name.'
@@ -321,6 +419,9 @@ try {
         }
         if ($Mode -eq 'Verify') {
             $rows = @(Read-JsonLines (Join-Path $dir 'go.expected.jsonl'))
+            $pinnedRows = @(foreach ($prefix in @('', '/api')) { foreach ($id in $pinned) { "$prefix/$id" } })
+            $selectedRows = @($rows | ForEach-Object { $_.case })
+            Assert ($selectedRows.Length -eq $pinnedRows.Length -and -not (Compare-Object $pinnedRows $selectedRows -CaseSensitive)) "Required expected case set differs: $group ($.case)."
             foreach ($row in $rows) {
                 Assert (-not $expected.ContainsKey($row.case)) 'Duplicate expected case.'
                 $expected[$row.case] = @{ group = $group; row = $row }
@@ -328,6 +429,26 @@ try {
         }
     }
     Assert ($routes.Count -eq $required.Length) "Scenario coverage incomplete ($($routes.Count)/$($required.Length) routes)."
+    if ($managed) {
+        $start = [Diagnostics.ProcessStartInfo]::new('python')
+        $start.UseShellExecute = $false
+        $start.RedirectStandardInput = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $start.StandardInputEncoding = [Text.UTF8Encoding]::new($false)
+        $start.WorkingDirectory = Split-Path $PSScriptRoot
+        $start.ArgumentList.Add('-I')
+        $start.ArgumentList.Add((Join-Path $PSScriptRoot 'identity_fixture.py'))
+        $fixture = [Diagnostics.Process]::Start($start)
+        $discard = $fixture.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+        $config = @{ commit = $lock.go.commit; admin = $inputs.adminName; password = $inputs.adminPassword
+            key = $signingKey; dbRoot = $dbRoot; dbPassword = $dbPassword; embeddingKey = $embeddingKey }
+        $fixture.StandardInput.WriteLine((ConvertTo-Json -InputObject $config -Compress))
+        $fixture.StandardInput.Flush()
+        $endpoint = Read-FixtureLine $fixture 235
+        Assert ($endpoint -cmatch '^http://127\.0\.0\.1:[1-9]\d{3,4}/$') 'Pinned fixture did not report a loopback origin.'
+        $origin = [uri]$endpoint
+    }
     $handler = [Net.Http.HttpClientHandler]::new()
     $handler.AllowAutoRedirect = $false
     $handler.UseProxy = $false
@@ -341,9 +462,9 @@ try {
         $state = @{ ids = @{}; reverse = @{}; tokens = @{}; times = @{}; notBefore = @{}; writes = @{}; lastId = 0 }
         foreach ($group in $groups) {
             foreach ($scenario in $scenarios[$group]) {
-                $context = "$prefix/$($scenario.case) $($scenario.method) $prefix$($scenario.path)"
-                try { $actual = Invoke-Scenario $scenario $prefix }
-                catch { throw "$context : $($_.Exception.Message)" }
+                $script:context = "$prefix/$($scenario.case) $($scenario.method) $prefix$($scenario.path)"
+                if ($managed) { Assert (-not $fixture.HasExited) 'Pinned fixture process ended.' }
+                $actual = Invoke-Scenario $scenario $prefix
                 $recorded[$group].Add($actual)
                 if ($actual.status -ne $scenario.status) { Difference '$.status' $scenario.status $actual.status }
                 if ($Mode -eq 'Verify') {
@@ -368,7 +489,7 @@ try {
         for ($i = 0; $i -lt $count; $i++) {
             $root = $rows[$i]
             $api = $rows[$i + $count]
-            $context = "Prefix equivalence $($root.case) $($root.method) $($root.path)"
+            $script:context = "Prefix equivalence $($root.case) $($root.method) $($root.path)"
             foreach ($key in @('method', 'status', 'content_type', 'body')) {
                 Compare-Json $root[$key] $api[$key] ('$.' + $key)
             }
@@ -376,7 +497,16 @@ try {
     }
     if ($issues.Count) {
         foreach ($issue in $issues) { [Console]::Error.WriteLine($issue) }
-        throw "$($issues.Count) differences."
+        $script:context = $null
+        Assert $false "$($issues.Count) differences."
+    }
+    $script:context = $null
+    if ($managed) {
+        $fixture.StandardInput.WriteLine('check')
+        $fixture.StandardInput.Flush()
+        Assert ((Read-FixtureLine $fixture 25) -ceq 'verified') 'Pinned process, database, or Embedding fixture attestation failed.'
+        $fixture.StandardInput.Close()
+        Assert ($fixture.WaitForExit(35 * 1000) -and $fixture.ExitCode -eq 0) 'Pinned Go fixture did not clean up successfully.'
     }
     if ($Mode -eq 'Record') {
         foreach ($group in $groups) {
@@ -386,9 +516,20 @@ try {
     }
     "$Mode`: $($cases.Count * 2) scenarios, $($routes.Count * 2) method/path combinations, zero differences."
 } catch {
-    [Console]::Error.WriteLine($_.Exception.Message)
+    $message = if ($script:failure) { $script:failure } else {
+        "Identity differential failed at runner line $($_.InvocationInfo.ScriptLineNumber) ($($_.Exception.GetType().Name); details redacted)."
+    }
+    if ($script:context) { $message = "$($script:context): $message" }
+    [Console]::Error.WriteLine($message)
     exit 1
 } finally {
     if ($null -ne $client) { $client.Dispose() }
     elseif ($null -ne $handler) { $handler.Dispose() }
+    if ($null -ne $fixture) {
+        try {
+            $fixture.StandardInput.Close()
+            if (-not $fixture.WaitForExit(35 * 1000)) { $fixture.Kill($true) }
+        } catch { [Console]::Error.WriteLine('Pinned Go fixture shutdown failed (details redacted).') }
+        finally { $fixture.Dispose() }
+    }
 }

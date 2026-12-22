@@ -1,0 +1,175 @@
+import contextlib
+import http.server
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import subprocess
+import threading
+import unittest
+
+PORTING = Path(__file__).resolve().parent
+ROOT = PORTING.parent
+RUNNER = PORTING / "Invoke-IdentityDiff.ps1"
+
+
+def lines(path):
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+@contextlib.contextmanager
+def copied_corpus():
+    directory = ROOT / (".identity-test-" + secrets.token_hex(8))
+    shutil.copytree(PORTING / "corpus", directory)
+    try:
+        yield directory
+    finally:
+        shutil.rmtree(directory)
+
+
+@contextlib.contextmanager
+def stub(response):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.server.requests += 1
+            if self.server.requests > 1:
+                self.send_error(503)
+                return
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(response)
+
+        def log_message(self, *_):
+            pass
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
+        server.requests = 0
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield server, f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+            worker.join(5)
+
+
+def invoke(*args, encryption_key=None, timeout=30):
+    env = dict(os.environ, IDENTITY_DIFF_DISPOSABLE="1",
+               ENCRYPTION_KEY=encryption_key or secrets.token_hex(32))
+    for name in ("ADMIN_PASSWORD", "IDENTITY_DIFF_AGENT_PASSWORD", "IDENTITY_DIFF_NEW_PASSWORD",
+                 "IDENTITY_DIFF_WRONG_PASSWORD", "IDENTITY_DIFF_RESET1_PASSWORD",
+                 "IDENTITY_DIFF_RESET2_PASSWORD"):
+        env[name] = secrets.token_hex(18)
+    return subprocess.run(
+        ["pwsh", "-NoProfile", "-File", str(RUNNER), *map(str, args)],
+        cwd=ROOT, env=env, encoding="utf-8", errors="replace", timeout=timeout,
+        capture_output=True,
+    )
+
+
+class IdentityDiffTests(unittest.TestCase):
+    def rejected(self, result, why):
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(why, result.stderr)
+
+    def test_record_rejects_operator_origin_without_contacting_it(self):
+        with stub(b'{"error":"fixture"}') as (server, address):
+            result = invoke("-Mode", "Record", "-BaseUri", address)
+            self.assertEqual(server.requests, 0)
+        self.rejected(result, "Record does not accept")
+
+    def test_cannot_remove_case_from_scenarios_and_both_expectations(self):
+        with copied_corpus() as corpus, stub(b'{"error":"fixture"}') as (server, address):
+            for name in ("scenarios.jsonl", "go.expected.jsonl"):
+                path = corpus / "auth" / name
+                rows = path.read_text(encoding="utf-8").splitlines()
+                path.write_text("\n".join(row for row in rows if "login-unknown-user" not in row) + "\n",
+                                encoding="utf-8")
+            result = invoke("-Mode", "Verify", "-CorpusPath", corpus, "-BaseUri", address)
+            self.assertEqual(server.requests, 0)
+        self.rejected(result, "Required scenario case set")
+
+    def test_expected_nested_duplicate_rejected_before_request(self):
+        with copied_corpus() as corpus, stub(b'{"error":"fixture"}') as (server, address):
+            path = corpus / "auth" / "go.expected.jsonl"
+            original = path.read_text(encoding="utf-8")
+            value = json.dumps(lines(path)[0]["body"]["error"], ensure_ascii=False)
+            original = original.replace('"body":{"error":', f'"body":{{"err\\u006fr":{value},"error":', 1)
+            path.write_text(original, encoding="utf-8")
+            result = invoke("-Mode", "Verify", "-CorpusPath", corpus, "-BaseUri", address)
+            self.assertEqual(server.requests, 0)
+        self.rejected(result, "Duplicate JSON object key")
+
+    def test_wire_duplicate_rejected_even_with_matching_value(self):
+        value = json.dumps(lines(PORTING / "corpus" / "auth" / "go.expected.jsonl")[0]["body"]["error"])
+        response = ('{"err\\u006fr":' + value + ',"error":' + value + '}').encode()
+        with stub(response) as (server, address):
+            result = invoke("-Mode", "Verify", "-BaseUri", address)
+            self.assertEqual(server.requests, 1)
+        self.rejected(result, "Duplicate JSON object key")
+
+    def test_decoded_secret_in_nested_value_or_key_is_rejected_without_disclosure(self):
+        secret = secrets.token_hex(15) + '"\\'
+        escaped = "".join(f"\\u{ord(char):04x}" for char in secret)
+        for response in (f'{{"error":{{"details":["{escaped}"]}}}}',
+                         f'{{"error":{{"{escaped}":null}}}}'):
+            with self.subTest(location=response.index(escaped)), stub(response.encode()) as (server, address):
+                result = invoke("-Mode", "Verify", "-BaseUri", address, encryption_key=secret)
+                self.assertEqual(server.requests, 1)
+                output = result.stdout + result.stderr
+                self.assertTrue(all(value not in output for value in (secret, escaped, secret[:30])),
+                                "Diagnostic exposed synthetic secret material")
+                self.rejected(result, "Runtime secret in response")
+
+    def test_both_resets_immediately_prove_new_and_reject_prior_password(self):
+        rows = lines(PORTING / "corpus" / "users" / "scenarios.jsonl")
+        previous = "@agentPassword"
+        for name in ("password-admin-reset-without-old", "password-admin-reset-ignores-old"):
+            index = next(i for i, row in enumerate(rows) if row["case"] == name)
+            replacement = rows[index]["body"]["new_password"]
+            self.assertNotEqual(replacement, previous)
+            new_login, old_login = rows[index + 1:index + 3]
+            self.assertEqual((new_login["path"], new_login["status"], new_login["body"]["password"]),
+                             ("/login", 200, replacement))
+            self.assertEqual((old_login["path"], old_login["status"], old_login["body"]["password"]),
+                             ("/login", 401, previous))
+            previous = replacement
+        final = next(row for row in rows if row["case"] == "login-old-password")
+        self.assertEqual(final["body"]["password"], previous)
+
+
+@unittest.skipUnless(os.environ.get("AICS_IDENTITY_INTEGRATION") == "1", "requires local disposable Docker fixture")
+class GoFixtureTests(unittest.TestCase):
+    def test_self_compare(self):
+        result = invoke("-Mode", "Verify", timeout=360)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("118 scenarios, 26 method/path combinations, zero differences.", result.stdout)
+
+    def test_original_four_expected_corpus_mutations(self):
+        mutations = (
+            ("auth", 0, lambda row: row.update(status=418), "$.status expected=418 actual=400"),
+            ("auth", 0, lambda row: row["body"].pop("error"), "$.body.error expected=<missing>"),
+            ("health", 2, lambda row: row["body"].update(total_queries="0"), "$.body.total_queries expected=string"),
+            ("auth", 0, None, "Required expected case set differs: auth ($.case)"),
+        )
+        for group, index, mutation, diagnostic in mutations:
+            with self.subTest(diagnostic=diagnostic), copied_corpus() as corpus:
+                target = corpus / group / "go.expected.jsonl"
+                rows = lines(target)
+                if mutation is None:
+                    del rows[index]
+                else:
+                    mutation(rows[index])
+                with target.open("w", encoding="utf-8") as file:
+                    for row in rows:
+                        file.write(json.dumps(row, ensure_ascii=False) + "\n")
+                result = invoke("-Mode", "Verify", "-CorpusPath", corpus, timeout=360)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(diagnostic, result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
