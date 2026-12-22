@@ -1,0 +1,10 @@
+{
+  "go": {
+    "repository": "geffzhang/AI-CS",
+    "commit": "19b298db1d7e47f5532ddcea6051c2e9e3f2988d",
+    "backendTree": "24b57d5c8208051321f30f5e186e53d25033b022"
+  },
+  "compendium": {
+    "commit": "c638eb2f2872335f4effcad4d7baabe2d81a1996"
+  }
+}

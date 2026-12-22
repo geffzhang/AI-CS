@@ -1,0 +1,6 @@
+{"case":"login-empty","method":"POST","path":"/login","body":{},"status":400}
+{"case":"login-missing-password","method":"POST","path":"/login","body":{"username":"@adminName"},"status":400}
+{"case":"login-invalid-type","method":"POST","path":"/login","body":{"username":23,"password":"@wrongPassword"},"status":400}
+{"case":"login-unknown-user","method":"POST","path":"/login","body":{"username":"identity-fixture-missing","password":"@wrongPassword"},"status":401}
+{"case":"login-wrong-password","method":"POST","path":"/login","body":{"username":"@adminName","password":"@wrongPassword"},"status":401}
+{"case":"login-admin","method":"POST","path":"/login","body":{"username":"@adminName","password":"@adminPassword"},"status":200,"bind":"admin","token":"admin"}

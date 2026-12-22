@@ -1,0 +1,15 @@
+{"case":"profile-before-update","method":"GET","path":"/agent/profile/@id:agent","auth":"agent","status":200}
+{"case":"profile-not-self","method":"GET","path":"/agent/profile/@id:agent","auth":"admin","headers":{"X-User-Id":"@id:agent"},"status":403}
+{"case":"profile-update-not-self","method":"PUT","path":"/agent/profile/@id:admin","auth":"agent","body":{"nickname":"ignored"},"status":403}
+{"case":"profile-update","method":"PUT","path":"/agent/profile/@id:agent","agentHeader":"agent","body":{"nickname":"夜班","email":"","receive_ai_conversations":true},"status":200,"touch":"agent"}
+{"case":"profile-after-update","method":"GET","path":"/agent/profile/@id:agent","query":"agent","status":200}
+{"case":"get-user-after-profile","method":"GET","path":"/admin/users/@id:agent","auth":"admin","status":200}
+{"case":"delete-current-admin","method":"DELETE","path":"/admin/users/@id:admin","auth":"admin","status":400}
+{"case":"delete-user","method":"DELETE","path":"/admin/users/@id:agent","auth":"admin","status":200}
+{"case":"get-deleted-user","method":"GET","path":"/admin/users/@id:agent","auth":"admin","status":404}
+{"case":"profile-deleted-user","method":"GET","path":"/agent/profile/@id:agent","auth":"agent","status":500}
+{"case":"login-deleted-user","method":"POST","path":"/login","body":{"username":"Identity-Fixture-Café","password":"@newPassword"},"status":401}
+{"case":"delete-second","method":"DELETE","path":"/admin/users/@id:second","auth":"admin","status":200}
+{"case":"logout","method":"POST","path":"/logout","auth":"admin","status":200}
+{"case":"token-after-logout","method":"GET","path":"/admin/users/@id:admin","auth":"admin","status":200}
+{"case":"logout-anonymous","method":"POST","path":"/logout","status":200}

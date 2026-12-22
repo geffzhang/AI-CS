@@ -1,0 +1,3 @@
+{"case":"health-ok","method":"GET","path":"/health","status":200}
+{"case":"health-provider-error","method":"GET","path":"/health","status":503}
+{"case":"health-metrics","method":"GET","path":"/health/metrics","status":200}
