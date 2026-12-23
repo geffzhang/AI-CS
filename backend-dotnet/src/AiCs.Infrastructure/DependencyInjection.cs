@@ -3,10 +3,12 @@ using Compendium.Core.Domain.Primitives;
 using Compendium.Core.EventSourcing;
 using Compendium.Multitenancy;
 using AiCs.Infrastructure.Persistence;
+using AiCs.Infrastructure.Security;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Npgsql;
 
 namespace AiCs.Infrastructure;
@@ -57,6 +59,14 @@ public static class DependencyInjection
         services.AddSingleton<OrderedProjectionWorker>();
         services.AddHostedService(provider => provider.GetRequiredService<OrderedProjectionWorker>());
         services.AddSingleton<ProjectionBarrier>();
+
+        services.AddOptions<EncryptionKeyOptions>()
+            .Configure(options => options.InitializeFromEnvironment())
+            .Validate(options => options.IsConfigured, "ENCRYPTION_KEY is invalid or missing.")
+            .ValidateOnStart();
+        services.AddSingleton(provider => provider.GetRequiredService<IOptions<EncryptionKeyOptions>>().Value);
+        services.AddSingleton<IAggregateDataKeyStore, PostgreSqlAggregateDataKeyStore>();
+        services.AddSingleton<IEventPayloadProtector, AesGcmEventPayloadProtector>();
 
         return services;
     }
