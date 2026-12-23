@@ -17,11 +17,25 @@ public interface IOrderedProjection
         CancellationToken cancellationToken);
 }
 
+public interface IRebuildableOrderedProjection : IOrderedProjection
+{
+    bool RequiresTombstoneAwareRebuild(IReadOnlyList<IDomainEvent> events);
+
+    Task ResetAsync(
+        IReadOnlyList<IDomainEvent> events,
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        CancellationToken cancellationToken);
+
+    void CompleteRebuild();
+}
+
 public enum ProjectionWriteStage
 {
     ProjectionApplied,
     ReceiptWritten,
-    CursorAdvanced
+    CursorAdvanced,
+    TransactionCommitted
 }
 
 public interface IProjectionWriteInterceptor
@@ -54,6 +68,223 @@ public sealed class OrderedProjectionWorker(
         }
     }
 
+    public async Task RebuildStreamAsync(string streamId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(streamId);
+
+        var rebuildable = _projections.OfType<IRebuildableOrderedProjection>().ToArray();
+        if (rebuildable.Length == 0)
+        {
+            throw new InvalidOperationException("No ordered projection supports replay rebuilding.");
+        }
+
+        foreach (var projection in rebuildable)
+        {
+            var cursorVersion = await GetCursorVersionAsync(
+                    projection.Name,
+                    streamId,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (cursorVersion > 0)
+            {
+                await ProcessStreamAsync(streamId, cancellationToken).ConfigureAwait(false);
+            }
+
+            await using var connection = await dataSource.OpenConnectionAsync(cancellationToken)
+                .ConfigureAwait(false);
+            await using var transaction = await connection.BeginTransactionAsync(cancellationToken)
+                .ConfigureAwait(false);
+            try
+            {
+                await using (var lockEventStore = new NpgsqlCommand(
+                    "LOCK TABLE event_store IN SHARE MODE",
+                    connection,
+                    transaction))
+                {
+                    await lockEventStore.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                var versionResult = await eventStore.GetVersionAsync(streamId, cancellationToken)
+                    .ConfigureAwait(false);
+                if (versionResult.IsFailure)
+                {
+                    throw new InvalidOperationException(
+                        $"Could not read event stream '{streamId}' version for rebuild: " +
+                        versionResult.Error.Message);
+                }
+
+                var events = Array.Empty<IDomainEvent>();
+                if (versionResult.Value > 0)
+                {
+                    var eventsResult = await eventStore.GetEventsInRangeAsync(
+                            streamId,
+                            1,
+                            versionResult.Value,
+                            cancellationToken)
+                        .ConfigureAwait(false);
+                    if (eventsResult.IsFailure)
+                    {
+                        throw new InvalidOperationException(
+                            $"Could not read event stream '{streamId}' for rebuild: " +
+                            eventsResult.Error.Message);
+                    }
+
+                    events = eventsResult.Value.ToArray();
+                }
+
+                await using (var ensureCursor = new NpgsqlCommand(
+                    """
+                    INSERT INTO projection_cursors(projection_name, stream_id, stream_version)
+                    VALUES (@projectionName, @streamId, 0)
+                    ON CONFLICT (projection_name, stream_id) DO NOTHING
+                    """,
+                    connection,
+                    transaction))
+                {
+                    ensureCursor.Parameters.AddWithValue("projectionName", projection.Name);
+                    ensureCursor.Parameters.AddWithValue("streamId", streamId);
+                    await ensureCursor.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                await using (var lockCursor = new NpgsqlCommand(
+                    """
+                    SELECT stream_version
+                    FROM projection_cursors
+                    WHERE projection_name = @projectionName AND stream_id = @streamId
+                    FOR UPDATE
+                    """,
+                    connection,
+                    transaction))
+                {
+                    lockCursor.Parameters.AddWithValue("projectionName", projection.Name);
+                    lockCursor.Parameters.AddWithValue("streamId", streamId);
+                    await lockCursor.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                await projection.ResetAsync(events, connection, transaction, cancellationToken)
+                    .ConfigureAwait(false);
+
+                await using (var deleteReceipts = new NpgsqlCommand(
+                    """
+                    DELETE FROM projection_event_receipts
+                    WHERE projection_name = @projectionName AND stream_id = @streamId
+                    """,
+                    connection,
+                    transaction))
+                {
+                    deleteReceipts.Parameters.AddWithValue("projectionName", projection.Name);
+                    deleteReceipts.Parameters.AddWithValue("streamId", streamId);
+                    await deleteReceipts.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                await using (var resetCursor = new NpgsqlCommand(
+                    """
+                    UPDATE projection_cursors
+                    SET stream_version = 0
+                    WHERE projection_name = @projectionName AND stream_id = @streamId
+                    """,
+                    connection,
+                    transaction))
+                {
+                    resetCursor.Parameters.AddWithValue("projectionName", projection.Name);
+                    resetCursor.Parameters.AddWithValue("streamId", streamId);
+                    await resetCursor.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                try
+                {
+                    await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                catch
+                {
+                }
+
+                projection.CompleteRebuild();
+                throw;
+            }
+
+            try
+            {
+                while (true)
+                {
+                    var observedVersion = await eventStore.GetVersionAsync(streamId, cancellationToken)
+                        .ConfigureAwait(false);
+                    if (observedVersion.IsFailure)
+                    {
+                        throw new InvalidOperationException(observedVersion.Error.Message);
+                    }
+
+                    await ProcessStreamAsync(streamId, cancellationToken).ConfigureAwait(false);
+                    var currentVersion = await eventStore.GetVersionAsync(streamId, cancellationToken)
+                        .ConfigureAwait(false);
+                    if (currentVersion.IsFailure)
+                    {
+                        throw new InvalidOperationException(currentVersion.Error.Message);
+                    }
+
+                    if (currentVersion.Value == observedVersion.Value)
+                    {
+                        break;
+                    }
+                }
+            }
+            finally
+            {
+                projection.CompleteRebuild();
+            }
+        }
+    }
+
+    public async Task RecoverStreamAsync(string streamId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(streamId);
+        var rebuildable = _projections.OfType<IRebuildableOrderedProjection>().ToArray();
+        if (rebuildable.Length > 0)
+        {
+            var cursorVersion = await GetCursorVersionAsync(
+                    rebuildable[0].Name,
+                    streamId,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (cursorVersion == 0)
+            {
+                var streamVersion = await eventStore.GetVersionAsync(streamId, cancellationToken)
+                    .ConfigureAwait(false);
+                if (streamVersion.IsFailure)
+                {
+                    throw new InvalidOperationException(streamVersion.Error.Message);
+                }
+
+                if (streamVersion.Value > 0)
+                {
+                    var events = await eventStore.GetEventsInRangeAsync(
+                            streamId,
+                            1,
+                            streamVersion.Value,
+                            cancellationToken)
+                        .ConfigureAwait(false);
+                    if (events.IsFailure)
+                    {
+                        throw new InvalidOperationException(events.Error.Message);
+                    }
+
+                    if (rebuildable.Any(projection =>
+                        projection.RequiresTombstoneAwareRebuild(events.Value)))
+                    {
+                        await RebuildStreamAsync(streamId, cancellationToken).ConfigureAwait(false);
+                        return;
+                    }
+                }
+            }
+        }
+
+        await ProcessStreamAsync(streamId, cancellationToken).ConfigureAwait(false);
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (_projections.Length == 0)
@@ -70,7 +301,7 @@ public sealed class OrderedProjectionWorker(
                 {
                     try
                     {
-                        await ProcessStreamAsync(streamId, stoppingToken).ConfigureAwait(false);
+                        await RecoverStreamAsync(streamId, stoppingToken).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                     {
@@ -263,6 +494,13 @@ public sealed class OrderedProjectionWorker(
             }
 
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            await writeInterceptor.AfterWriteAsync(
+                    ProjectionWriteStage.TransactionCommitted,
+                    projection.Name,
+                    streamId,
+                    cursorVersion,
+                    cancellationToken)
+                .ConfigureAwait(false);
         }
         catch (Exception exception)
         {
@@ -409,6 +647,26 @@ public sealed class OrderedProjectionWorker(
         }
 
         return streamIds.ToArray();
+    }
+
+    private async Task<long> GetCursorVersionAsync(
+        string projectionName,
+        string streamId,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken)
+            .ConfigureAwait(false);
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT stream_version
+            FROM projection_cursors
+            WHERE projection_name = @projectionName AND stream_id = @streamId
+            """,
+            connection);
+        command.Parameters.AddWithValue("projectionName", projectionName);
+        command.Parameters.AddWithValue("streamId", streamId);
+        var value = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+        return value is long version ? version : 0;
     }
 
     private static IOrderedProjection[] ValidateProjections(IEnumerable<IOrderedProjection> projections)

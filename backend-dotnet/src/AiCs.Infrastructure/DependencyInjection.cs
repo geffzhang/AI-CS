@@ -2,6 +2,7 @@ using Compendium.Adapters.PostgreSQL.DependencyInjection;
 using Compendium.Core.Domain.Primitives;
 using Compendium.Core.EventSourcing;
 using Compendium.Multitenancy;
+using AiCs.Application.Users;
 using AiCs.Infrastructure.Persistence;
 using AiCs.Infrastructure.Security;
 using Microsoft.Extensions.DependencyInjection;
@@ -67,6 +68,13 @@ public static class DependencyInjection
         services.AddSingleton(provider => provider.GetRequiredService<IOptions<EncryptionKeyOptions>>().Value);
         services.AddSingleton<IAggregateDataKeyStore, PostgreSqlAggregateDataKeyStore>();
         services.AddSingleton<IEventPayloadProtector, AesGcmEventPayloadProtector>();
+
+        services.AddSingleton<IOrderedProjection, UserProjectionApplier>();
+        services.AddSingleton<IUserEventRepository, UserEventRepository>();
+        services.AddSingleton<IUserQueries, PostgreSqlUserQueries>();
+        services.AddSingleton<IUserIdGenerator, PostgreSqlUserIdGenerator>();
+        services.AddSingleton<IAgentConfigurationOwnershipTransfer, NoAgentConfigurationOwnershipTransfer>();
+        services.AddSingleton<UserCommandService>();
 
         return services;
     }

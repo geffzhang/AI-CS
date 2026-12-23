@@ -66,6 +66,34 @@ public sealed class PostgreSqlEventStoreTests(PostgreSqlFixture fixture)
         Assert.Equal("first", persisted.Value);
     }
 
+    [Fact]
+    public async Task ConcurrentIndependentConnectionsCannotAppendTheSameExpectedVersion()
+    {
+        await using var firstServices = CreateServices(fixture.ConnectionString);
+        await using var secondServices = CreateServices(fixture.ConnectionString);
+        await firstServices.GetRequiredService<DatabaseInitializer>().InitializeAsync();
+
+        var streamId = $"concurrent-{Guid.NewGuid():N}";
+        var firstStore = firstServices.GetRequiredService<IEventStore>();
+        var secondStore = secondServices.GetRequiredService<IEventStore>();
+        var firstAppend = firstStore.AppendEventsAsync(
+            streamId,
+            [new IntegrationTestEvent(streamId, 1, "first")],
+            0);
+        var secondAppend = secondStore.AppendEventsAsync(
+            streamId,
+            [new IntegrationTestEvent(streamId, 1, "second")],
+            0);
+
+        var results = await Task.WhenAll(firstAppend, secondAppend);
+
+        Assert.Single(results, result => result.IsSuccess);
+        Assert.Single(results, result => result.IsFailure);
+        var version = await firstStore.GetVersionAsync(streamId);
+        Assert.True(version.IsSuccess, version.Error?.Message);
+        Assert.Equal(1, version.Value);
+    }
+
     private static ServiceProvider CreateServices(string connectionString)
     {
         var services = new ServiceCollection();
