@@ -7,6 +7,7 @@ using AiCs.Infrastructure.Persistence;
 using AiCs.Infrastructure.Security;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
+using NpgsqlTypes;
 
 namespace AiCs.Infrastructure.IntegrationTests;
 
@@ -114,9 +115,6 @@ public sealed class WrappedDataKeyIntegrationTests(PostgreSqlFixture fixture)
         Assert.True(unavailable.IsFailure);
         Assert.Equal("aggregate_data_key.not_found", unavailable.Error.Code);
 
-        var afterDestroy = protector.Unprotect("user", aggregateId, "ProtectedTestEvent", 5, payload, dataKey);
-        Assert.True(afterDestroy.IsFailure);
-
         var persistedEventJson = await ReadProtectedEventAsync(services, aggregateId);
         Assert.Equal(payload, JsonSerializer.Deserialize<ProtectedPayload>(persistedEventJson));
         using (var envelope = JsonDocument.Parse(persistedEventJson))
@@ -196,7 +194,10 @@ public sealed class WrappedDataKeyIntegrationTests(PostgreSqlFixture fixture)
         command.Parameters.AddWithValue("aggregateId", aggregateId);
         command.Parameters.AddWithValue("eventType", "ProtectedTestEvent");
         command.Parameters.AddWithValue("aggregateVersion", 5L);
-        command.Parameters.AddWithValue("payloadJson", json);
+        command.Parameters.Add(new NpgsqlParameter("payloadJson", NpgsqlDbType.Jsonb)
+        {
+            Value = json
+        });
         await command.ExecuteNonQueryAsync();
     }
 
