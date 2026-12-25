@@ -1,6 +1,10 @@
 using AiCs.Domain.Users;
 using AiCs.Domain.Users.Events;
 using AiCs.Api.Authentication;
+using AiCs.Api.Authorization;
+using AiCs.Api.Configuration;
+using AiCs.Api.Controllers;
+using AiCs.Api.Serialization;
 using AiCs.Application.Authentication;
 using AiCs.Infrastructure;
 using AiCs.Infrastructure.Persistence;
@@ -8,6 +12,7 @@ using AiCs.Infrastructure.Security;
 using Compendium.Abstractions.EventSourcing;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.DependencyInjection;
+using System.Text.Json;
 
 var builder = WebApplication.CreateBuilder(args);
 var connectionString = builder.Configuration.GetConnectionString("Postgres");
@@ -35,8 +40,21 @@ builder.Services
     .AddScheme<AuthenticationSchemeOptions, AgentTokenAuthenticationHandler>(
         AgentTokenAuthenticationHandler.SchemeName,
         _ => { });
-builder.Services.AddControllers();
+builder.Services.AddAuthorization();
+builder.Services.AddScoped<AdminAccessFilter>();
+builder.Services.AddSingleton(BootstrapAdminOptions.FromConfiguration(builder.Configuration));
+builder.Services.AddSingleton<DefaultAdminBootstrapper>();
+builder.Services.AddControllers(options =>
+    {
+        options.Conventions.Add(new RetrievalHealthControllerConvention(builder.Services));
+    })
+    .AddJsonOptions(options =>
+    {
+        options.JsonSerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower;
+        options.JsonSerializerOptions.Converters.Add(new GoTimestampJsonConverter());
+    });
 var app = builder.Build();
+_ = app.Services.GetRequiredService<EncryptionKeyOptions>();
 await app.Services.GetRequiredService<DatabaseInitializer>().InitializeAsync();
 var eventStore = app.Services.GetRequiredService<IEventStore>();
 var identityVersion = await eventStore.GetVersionAsync(UserAggregate.IdentityStreamId);
@@ -56,7 +74,10 @@ if (identityBarrier.IsFailure)
         $"The identity projection did not catch up before serving requests: {identityBarrier.Error.Message}");
 }
 
+await app.Services.GetRequiredService<DefaultAdminBootstrapper>().InitializeAsync();
+
 app.UseAuthentication();
+app.UseAuthorization();
 app.MapControllers();
 app.Run();
 

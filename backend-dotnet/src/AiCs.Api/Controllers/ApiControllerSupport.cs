@@ -1,0 +1,71 @@
+using System.Globalization;
+using System.Text.Json;
+using Microsoft.AspNetCore.Mvc;
+
+namespace AiCs.Api.Controllers;
+
+internal static class ApiControllerSupport
+{
+    private static readonly JsonSerializerOptions RequestJsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        PropertyNameCaseInsensitive = true,
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower
+    };
+
+    public static async Task<JsonBody<T>> ReadJsonAsync<T>(
+        HttpRequest request,
+        CancellationToken cancellationToken)
+        where T : class
+    {
+        try
+        {
+            var value = await JsonSerializer.DeserializeAsync<T>(
+                    request.Body,
+                    RequestJsonOptions,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return value is null ? new JsonBody<T>(null, false) : new JsonBody<T>(value, true);
+        }
+        catch (JsonException)
+        {
+            return new JsonBody<T>(null, false);
+        }
+    }
+
+    public static bool TryParseUnsignedRouteId(string? value, out ulong id) =>
+        ulong.TryParse(
+            value,
+            NumberStyles.AllowLeadingSign,
+            CultureInfo.InvariantCulture,
+            out id);
+
+    public static bool TryParsePositiveLongRouteId(
+        string? value,
+        out long id,
+        out bool exceedsLongRange)
+    {
+        id = 0;
+        exceedsLongRange = false;
+        if (!TryParseUnsignedRouteId(value, out var unsignedId) || unsignedId == 0)
+        {
+            return false;
+        }
+
+        if (unsignedId > long.MaxValue)
+        {
+            exceedsLongRange = true;
+            return true;
+        }
+
+        id = (long)unsignedId;
+        return true;
+    }
+
+    public static IActionResult Error(ControllerBase controller, int statusCode, string message) =>
+        controller.StatusCode(statusCode, new ErrorResponse(message));
+
+    public readonly record struct JsonBody<T>(T? Value, bool IsValid)
+        where T : class;
+
+    private sealed record ErrorResponse(string Error);
+}
