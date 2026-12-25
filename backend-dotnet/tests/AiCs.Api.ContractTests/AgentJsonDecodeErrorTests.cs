@@ -14,6 +14,9 @@ public sealed class AgentJsonDecodeErrorTests
     [InlineData("{", "unexpected EOF")]
     [InlineData("not-json", "invalid character 'o' in literal null (expecting 'u')")]
     [InlineData("{\"username\":}", "invalid character '}' looking for beginning of value")]
+    [InlineData("{bad:1}", "invalid character 'b' looking for beginning of object key string")]
+    [InlineData("{'username':'x'}", "invalid character '\\'' looking for beginning of object key string")]
+    [InlineData("{\"username\":\"x\",bad:1}", "invalid character 'b' looking for beginning of object key string")]
     [InlineData(
         "{\"username\":1}",
         "json: cannot unmarshal number into Go struct field createAgentRequest.username of type string")]

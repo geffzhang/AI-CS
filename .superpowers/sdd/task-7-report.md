@@ -70,3 +70,12 @@ The worktree was clean on the current `dotnet` branch before Task 7. The initial
 - **Release build:** `dotnet build .\backend-dotnet\AiCs.slnx -c Release --no-restore` — `已成功生成。 0 个警告 0 个错误`.
 - **Focused Docker-backed contract attempt (once):** `dotnet test .\backend-dotnet\tests\AiCs.Api.ContractTests\AiCs.Api.ContractTests.csproj -c Release --no-build --no-restore --filter "FullyQualifiedName~IdentityControllerContractTests|FullyQualifiedName~BootstrapAdminTests|FullyQualifiedName~AgentAuthenticationContractTests|FullyQualifiedName~RetrievalHealthContractTests"` — `失败! - 失败: 13，通过: 8，已跳过: 0，总计: 21`. The 13 failures occurred while `PostgreSqlApiFixture` initialized Testcontainers: `DockerUnavailableException`, endpoint `npipe://./pipe/docker_engine` unavailable. PostgreSQL-backed assertions did not run and are not claimed as passing.
 - `git diff --check` produced no output; no package lockfiles were changed.
+
+## Latest Task 7 re-review finding: malformed object-key context
+
+- **Finding reproduced:** The Go stream decoder reports `invalid character 'b' looking for beginning of object key string` for both `{bad:1}` and `{"username":"x",bad:1}`, and `invalid character '\'' looking for beginning of object key string` for `{'username':'x'}`. The mapper had classified these as errors looking for the beginning of a value.
+- **TDD RED:** Added the three malformed-object-key cases to the no-DB `AgentJsonDecodeErrorTests` before changing production code. The focused test run failed on exactly these 3 cases; the other 6 decoder cases passed.
+- **Fix/GREEN:** `GoAgentJsonErrorMapper` now identifies whether the error position is in an object-key context (immediately after `{` or an object comma) and maps that Go wording, leaving value-context, literal, and existing type-error mappings unchanged. The focused decoder cases passed **9/9**.
+- **Compatibility verification:** `RequestJsonCompatibilityTests|AgentJsonDecodeErrorTests` passed **26/26**, covering single-decode behavior that ignores trailing bytes, malformed first values, and existing field/top-level type messages.
+- **Release build:** `dotnet build .\backend-dotnet\AiCs.slnx -c Release --no-restore` succeeded with **0 warnings and 0 errors**. `git diff --check` was clean.
+- No Docker-backed tests were repeated. Shared timestamp code and package lockfiles were not modified.

@@ -96,7 +96,8 @@ internal static class GoAgentJsonErrorMapper
         }
 
         var character = CharacterAtError(json, exception);
-        return $"invalid character '{FormatCharacter(character)}' looking for beginning of value";
+        var expectedToken = IsExpectingObjectKey(json, exception) ? "object key string" : "value";
+        return $"invalid character '{FormatCharacter(character)}' looking for beginning of {expectedToken}";
     }
 
     private static bool TryMapLiteralError(string json, out string error)
@@ -213,6 +214,83 @@ internal static class GoAgentJsonErrorMapper
 
     private static char CharacterAtError(string json, JsonException exception)
     {
+        return json[CharacterIndexAtError(json, exception)];
+    }
+
+    private static bool IsExpectingObjectKey(string json, JsonException exception)
+    {
+        var errorIndex = CharacterIndexAtError(json, exception);
+        var containers = new Stack<(char Kind, char LastToken)>();
+        var insideString = false;
+        var escaped = false;
+
+        for (var index = 0; index < errorIndex; index++)
+        {
+            var character = json[index];
+            if (insideString)
+            {
+                if (escaped)
+                {
+                    escaped = false;
+                }
+                else if (character == '\\')
+                {
+                    escaped = true;
+                }
+                else if (character == '"')
+                {
+                    insideString = false;
+                }
+
+                continue;
+            }
+
+            if (character == '"')
+            {
+                SetLastToken(containers, character);
+                insideString = true;
+            }
+            else if (char.IsWhiteSpace(character))
+            {
+                continue;
+            }
+            else if (character is '{' or '[')
+            {
+                SetLastToken(containers, character);
+                containers.Push((character, character));
+            }
+            else if (character is '}' or ']')
+            {
+                if (containers.Count > 0)
+                {
+                    containers.Pop();
+                    SetLastToken(containers, character);
+                }
+            }
+            else
+            {
+                SetLastToken(containers, character);
+            }
+        }
+
+        return containers.TryPeek(out var current)
+            && current.Kind == '{'
+            && current.LastToken is '{' or ',';
+    }
+
+    private static void SetLastToken(Stack<(char Kind, char LastToken)> containers, char token)
+    {
+        if (containers.Count == 0)
+        {
+            return;
+        }
+
+        var current = containers.Pop();
+        containers.Push((current.Kind, token));
+    }
+
+    private static int CharacterIndexAtError(string json, JsonException exception)
+    {
         var line = (int)(exception.LineNumber ?? 0);
         var lineStart = 0;
         for (var currentLine = 0; currentLine < line; currentLine++)
@@ -220,14 +298,14 @@ internal static class GoAgentJsonErrorMapper
             var newline = json.IndexOf('\n', lineStart);
             if (newline < 0)
             {
-                return json[^1];
+                return json.Length - 1;
             }
 
             lineStart = newline + 1;
         }
 
         var position = lineStart + (int)(exception.BytePositionInLine ?? 0);
-        return position < json.Length ? json[position] : json[^1];
+        return position < json.Length ? position : json.Length - 1;
     }
 
     private static bool IsSupportedAgentField(string field) =>
