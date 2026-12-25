@@ -32,6 +32,9 @@ public interface IRebuildableOrderedProjection : IOrderedProjection
 
 public enum ProjectionWriteStage
 {
+    BeforeProjectionApply,
+    UserRowDeleted,
+    UserDataKeyDestroyed,
     ProjectionApplied,
     ReceiptWritten,
     CursorAdvanced,
@@ -440,6 +443,13 @@ public sealed class OrderedProjectionWorker(
                 }
                 else
                 {
+                    await writeInterceptor.AfterWriteAsync(
+                            ProjectionWriteStage.BeforeProjectionApply,
+                            projection.Name,
+                            streamId,
+                            expectedVersion,
+                            cancellationToken)
+                        .ConfigureAwait(false);
                     await projection.ApplyAsync(domainEvent, connection, transaction, cancellationToken)
                         .ConfigureAwait(false);
                     await writeInterceptor.AfterWriteAsync(

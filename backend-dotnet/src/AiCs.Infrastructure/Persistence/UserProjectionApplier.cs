@@ -15,7 +15,8 @@ namespace AiCs.Infrastructure.Persistence;
 public sealed class UserProjectionApplier(
     IEventStore eventStore,
     IAggregateDataKeyStore keyStore,
-    IEventPayloadProtector payloadProtector) : IRebuildableOrderedProjection
+    IEventPayloadProtector payloadProtector,
+    IProjectionWriteInterceptor writeInterceptor) : IRebuildableOrderedProjection
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private RebuildContext? _rebuildContext;
@@ -402,6 +403,14 @@ public sealed class UserProjectionApplier(
             throw new InvalidOperationException("User erasure did not remove the expected projection row.");
         }
 
+        await writeInterceptor.AfterWriteAsync(
+                ProjectionWriteStage.UserRowDeleted,
+                Name,
+                UserAggregate.IdentityStreamId,
+                erased.AggregateVersion,
+                cancellationToken)
+            .ConfigureAwait(false);
+
         var destroy = await keyStore.DestroyAsync(
                 UserAggregate.AggregateType,
                 FormatId(erased.UserId),
@@ -412,6 +421,14 @@ public sealed class UserProjectionApplier(
         {
             throw new InvalidOperationException(destroy.Error.Message);
         }
+
+        await writeInterceptor.AfterWriteAsync(
+                ProjectionWriteStage.UserDataKeyDestroyed,
+                Name,
+                UserAggregate.IdentityStreamId,
+                erased.AggregateVersion,
+                cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private static async Task RequireSingleRowAsync(

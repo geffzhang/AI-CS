@@ -24,7 +24,8 @@ internal sealed class UserIntegrationTestHost : IAsyncDisposable
         string connectionString,
         IProjectionWriteInterceptor? interceptor = null,
         bool startWorker = true,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Action<IServiceCollection>? configureServices = null)
     {
         var previousKey = Environment.GetEnvironmentVariable("ENCRYPTION_KEY");
         Environment.SetEnvironmentVariable("ENCRYPTION_KEY", SyntheticEncryptionKey);
@@ -42,6 +43,7 @@ internal sealed class UserIntegrationTestHost : IAsyncDisposable
                 typeof(UserProfileUpdatedEvent),
                 typeof(UserPasswordChangedEvent),
                 typeof(UserErasedEvent));
+            configureServices?.Invoke(builder.Services);
             var host = builder.Build();
             await host.Services.GetRequiredService<DatabaseInitializer>()
                 .InitializeAsync(cancellationToken);

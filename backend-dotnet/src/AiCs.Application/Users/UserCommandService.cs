@@ -102,6 +102,7 @@ public sealed class UserCommandService(
             var snapshotResult = await eventRepository.ReadWriteSnapshotAsync(
                     username,
                     null,
+                    null,
                     cancellationToken)
                 .ConfigureAwait(false);
             if (snapshotResult.IsFailure)
@@ -218,6 +219,7 @@ public sealed class UserCommandService(
             var snapshotResult = await eventRepository.ReadWriteSnapshotAsync(
                     null,
                     id,
+                    null,
                     cancellationToken)
                 .ConfigureAwait(false);
             if (snapshotResult.IsFailure)
@@ -258,7 +260,7 @@ public sealed class UserCommandService(
             }
 
             var roleChanged = role is not null && !string.Equals(role, aggregate.Role, StringComparison.Ordinal);
-            var shouldChangePermissions = request.Permissions is not null || roleChanged;
+            var shouldChangePermissions = roleChanged || (request.Permissions is not null && nextRole != "admin");
             PermissionSet? permissions = null;
             IReadOnlyList<string>? storedPermissions = null;
             if (shouldChangePermissions)
@@ -380,20 +382,12 @@ public sealed class UserCommandService(
                 "不能删除当前登录用户"));
         }
 
-        var caller = await userQueries.FindAuthenticatedUserByIdAsync(callerId, cancellationToken)
-            .ConfigureAwait(false);
-        if (caller.IsFailure || caller.Value.Role != "admin")
-        {
-            return Result.Failure<long>(Error.Failure(
-                "user.delete.forbidden",
-                "只有管理员可以删除用户"));
-        }
-
         for (var attempt = 0; attempt < MaximumAppendAttempts; attempt++)
         {
             var snapshotResult = await eventRepository.ReadWriteSnapshotAsync(
                     null,
                     id,
+                    callerId,
                     cancellationToken)
                 .ConfigureAwait(false);
             if (snapshotResult.IsFailure)
@@ -407,6 +401,13 @@ public sealed class UserCommandService(
             }
 
             var snapshot = snapshotResult.Value;
+            if (!string.Equals(snapshot.CallerRole, "admin", StringComparison.Ordinal))
+            {
+                return Result.Failure<long>(Error.Failure(
+                    "user.delete.forbidden",
+                    "只有管理员可以删除用户"));
+            }
+
             if (!snapshot.UserVersion.HasValue)
             {
                 return NotFound<long>();
@@ -482,23 +483,12 @@ public sealed class UserCommandService(
             return Result.Failure(hash.Error);
         }
 
-        var caller = await userQueries.FindAuthenticatedUserByIdAsync(callerId, cancellationToken)
-            .ConfigureAwait(false);
-        if (caller.IsFailure)
-        {
-            return Result.Failure(caller.Error);
-        }
-
-        if (callerId != userId && !string.Equals(caller.Value.Role, "admin", StringComparison.Ordinal))
-        {
-            return Result.Failure(Error.Failure("user.password.forbidden", "只有管理员可以修改其他用户密码"));
-        }
-
         for (var attempt = 0; attempt < MaximumAppendAttempts; attempt++)
         {
             var snapshotResult = await eventRepository.ReadWriteSnapshotAsync(
                     null,
                     userId,
+                    callerId,
                     cancellationToken)
                 .ConfigureAwait(false);
             if (snapshotResult.IsFailure)
@@ -512,6 +502,14 @@ public sealed class UserCommandService(
             }
 
             var snapshot = snapshotResult.Value;
+            if (callerId != userId
+                && !string.Equals(snapshot.CallerRole, "admin", StringComparison.Ordinal))
+            {
+                return Result.Failure(Error.Failure(
+                    "user.password.forbidden",
+                    "只有管理员可以修改其他用户密码"));
+            }
+
             if (!snapshot.UserVersion.HasValue)
             {
                 return Result.Failure(NotFoundError());

@@ -266,6 +266,7 @@ public sealed class UserEventRepository(
     public async Task<Result<IdentityWriteSnapshot>> ReadWriteSnapshotAsync(
         string? username,
         long? userId,
+        long? callerId,
         CancellationToken cancellationToken)
     {
         var streamVersion = await GetIdentityStreamVersionAsync(cancellationToken).ConfigureAwait(false);
@@ -333,13 +334,33 @@ public sealed class UserEventRepository(
                 }
             }
 
+            string? callerRole = null;
+            if (callerId.HasValue)
+            {
+                if (callerId == userId)
+                {
+                    callerRole = userRole;
+                }
+                else
+                {
+                    await using var callerCommand = new NpgsqlCommand(
+                        "SELECT role FROM users WHERE id = @id",
+                        connection,
+                        transaction);
+                    callerCommand.Parameters.AddWithValue("id", callerId.Value);
+                    callerRole = (string?)await callerCommand.ExecuteScalarAsync(cancellationToken)
+                        .ConfigureAwait(false);
+                }
+            }
+
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
             return Result.Success(new IdentityWriteSnapshot(
                 streamVersion.Value,
                 projectionVersion,
                 usernameExists,
                 userVersion,
-                userRole));
+                userRole,
+                callerRole));
         }
         catch (OperationCanceledException)
         {

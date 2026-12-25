@@ -11,11 +11,13 @@ namespace AiCs.Infrastructure.IntegrationTests;
 public sealed class UserErasureIntegrationTests(PostgreSqlFixture fixture)
 {
     [Theory]
-    [InlineData(ProjectionWriteStage.ProjectionApplied)]
-    [InlineData(ProjectionWriteStage.ReceiptWritten)]
-    [InlineData(ProjectionWriteStage.CursorAdvanced)]
+    [InlineData("BeforeProjectionApply")]
+    [InlineData("UserRowDeleted")]
+    [InlineData("UserDataKeyDestroyed")]
+    [InlineData("ReceiptWritten")]
+    [InlineData("CursorAdvanced")]
     public async Task FailedProjectionTransactionRollsBackAndRestartCompletesErasure(
-        ProjectionWriteStage failureStage)
+        string failureStage)
     {
         var interceptor = new FailingProjectionWriteInterceptor();
         await using var host = await UserIntegrationTestHost.StartAsync(fixture.ConnectionString, interceptor);
@@ -27,11 +29,15 @@ public sealed class UserErasureIntegrationTests(PostgreSqlFixture fixture)
             "admin-password",
             "admin",
             []);
+        var retained = await commands.CreateAgentAsync(
+            $"erase-retained-{Guid.NewGuid():N}",
+            "retained-password");
         Assert.True(created.IsSuccess, created.Error?.Message);
         Assert.True(administrator.IsSuccess, administrator.Error?.Message);
+        Assert.True(retained.IsSuccess, retained.Error?.Message);
         var aggregateId = created.Value.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
         var cursorBeforeErase = await GetUsersCursorAsync(fixture.ConnectionString);
-        interceptor.FailAt = failureStage;
+        interceptor.FailAtName = failureStage;
 
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var deletion = await commands.DeleteUserAsync(created.Value.Id, administrator.Value.Id, cancellation.Token);
@@ -57,6 +63,13 @@ public sealed class UserErasureIntegrationTests(PostgreSqlFixture fixture)
         var key = await restarted.Services.GetRequiredService<IAggregateDataKeyStore>()
             .GetAsync(UserAggregate.AggregateType, aggregateId, CancellationToken.None);
         Assert.True(key.IsFailure);
+        var eventVersionAfterRestart = await restarted.Services
+            .GetRequiredService<Compendium.Abstractions.EventSourcing.IEventStore>()
+            .GetVersionAsync(UserAggregate.IdentityStreamId);
+        Assert.True(eventVersionAfterRestart.IsSuccess, eventVersionAfterRestart.Error?.Message);
+        Assert.Equal(eventVersionAfterRestart.Value, await GetUsersCursorAsync(fixture.ConnectionString));
+        Assert.True((await restarted.Services.GetRequiredService<UserCommandService>()
+            .AuthenticateAsync(retained.Value.Username, "retained-password", CancellationToken.None)).IsSuccess);
     }
 
     [Fact]
@@ -72,8 +85,13 @@ public sealed class UserErasureIntegrationTests(PostgreSqlFixture fixture)
             "admin-password",
             "admin",
             []);
+        var retained = await commands.CreateAgentAsync(
+            $"erase-committed-retained-{Guid.NewGuid():N}",
+            "retained-password");
         Assert.True(created.IsSuccess, created.Error?.Message);
         Assert.True(administrator.IsSuccess, administrator.Error?.Message);
+        Assert.True(retained.IsSuccess, retained.Error?.Message);
+        var aggregateId = created.Value.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
         interceptor.FailAt = ProjectionWriteStage.TransactionCommitted;
         using var cancellation = new CancellationTokenSource();
@@ -91,6 +109,15 @@ public sealed class UserErasureIntegrationTests(PostgreSqlFixture fixture)
         Assert.True(deletion.IsFailure);
         Assert.True(interceptor.FailureObserved);
         await host.StopAsync();
+        Assert.Equal(0L, await CountProjectedUserAsync(fixture.ConnectionString, created.Value.Id));
+        var eventVersionAfterCommit = await host.Services
+            .GetRequiredService<Compendium.Abstractions.EventSourcing.IEventStore>()
+            .GetVersionAsync(UserAggregate.IdentityStreamId);
+        Assert.True(eventVersionAfterCommit.IsSuccess, eventVersionAfterCommit.Error?.Message);
+        Assert.Equal(eventVersionAfterCommit.Value, await GetUsersCursorAsync(fixture.ConnectionString));
+        var deletedKey = await host.Services.GetRequiredService<IAggregateDataKeyStore>()
+            .GetAsync(UserAggregate.AggregateType, aggregateId, CancellationToken.None);
+        Assert.True(deletedKey.IsFailure);
 
         await using var restarted = await UserIntegrationTestHost.StartAsync(fixture.ConnectionString);
         await restarted.Services.GetRequiredService<OrderedProjectionWorker>()
@@ -101,9 +128,11 @@ public sealed class UserErasureIntegrationTests(PostgreSqlFixture fixture)
         var key = await restarted.Services.GetRequiredService<IAggregateDataKeyStore>()
             .GetAsync(
                 UserAggregate.AggregateType,
-                created.Value.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                aggregateId,
                 CancellationToken.None);
         Assert.True(key.IsFailure);
+        Assert.True((await restarted.Services.GetRequiredService<UserCommandService>()
+            .AuthenticateAsync(retained.Value.Username, "retained-password", CancellationToken.None)).IsSuccess);
     }
 
     private static async Task<long> CountProjectedUserAsync(string connectionString, long userId)
@@ -282,6 +311,8 @@ public sealed class UserErasureIntegrationTests(PostgreSqlFixture fixture)
 
         public ProjectionWriteStage? FailAt { get; set; }
 
+        public string? FailAtName { get; set; }
+
         public Action<ProjectionWriteStage>? OnStage { get; set; }
 
         public bool FailureObserved => Volatile.Read(ref _failed) > 0;
@@ -294,7 +325,7 @@ public sealed class UserErasureIntegrationTests(PostgreSqlFixture fixture)
             CancellationToken cancellationToken)
         {
             OnStage?.Invoke(stage);
-            if (FailAt == stage)
+            if (FailAt == stage || string.Equals(FailAtName, stage.ToString(), StringComparison.Ordinal))
             {
                 Interlocked.Increment(ref _failed);
                 throw new InvalidOperationException("Injected projection write failure.");

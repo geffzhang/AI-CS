@@ -48,4 +48,5 @@ public sealed record IdentityWriteSnapshot(
     long ProjectionVersion,
     bool UsernameExists,
     long? UserVersion,
-    string? UserRole);
+    string? UserRole,
+    string? CallerRole);

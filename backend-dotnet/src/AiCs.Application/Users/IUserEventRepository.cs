@@ -16,6 +16,7 @@ public interface IUserEventRepository
     Task<Result<IdentityWriteSnapshot>> ReadWriteSnapshotAsync(
         string? username,
         long? userId,
+        long? callerId,
         CancellationToken cancellationToken);
 
     Task<Result<ProtectedPayload>> CreateProtectedPayloadAsync(
