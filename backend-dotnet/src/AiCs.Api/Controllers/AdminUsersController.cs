@@ -413,7 +413,7 @@ public sealed class AdminUsersController(
             "user.username_exists" => ApiControllerSupport.Error(
                 this,
                 StatusCodes.Status400BadRequest,
-                "username already exists"),
+                "用户名已存在"),
             _ => CreateFailure(code, null)
         };
 

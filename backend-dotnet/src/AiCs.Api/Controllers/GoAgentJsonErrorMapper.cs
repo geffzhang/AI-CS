@@ -5,6 +5,7 @@ namespace AiCs.Api.Controllers;
 internal static class GoAgentJsonErrorMapper
 {
     private const string GoRequestTypeName = "createAgentRequest";
+    private const string GoTopLevelRequestTypeName = "controller.createAgentRequest";
 
     public static string Map(string json, JsonException exception)
     {
@@ -33,7 +34,7 @@ internal static class GoAgentJsonErrorMapper
 
         if (root.ValueKind != JsonValueKind.Object)
         {
-            return $"json: cannot unmarshal {GoJsonType(root.ValueKind)} into Go value of type {GoRequestTypeName}";
+            return $"json: cannot unmarshal {GoJsonType(root.ValueKind)} into Go value of type {GoTopLevelRequestTypeName}";
         }
 
         foreach (var property in root.EnumerateObject())

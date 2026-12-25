@@ -45,6 +45,11 @@ public sealed class IdentityControllerContractTests(PostgreSqlApiFixture fixture
             var local = value.ToLocalTime();
             var expected = $"\"{local:yyyy-MM-dd'T'HH:mm:ss}.1234{Offset(local.Offset)}\"";
 
+            if (local.Offset == TimeSpan.FromHours(8))
+            {
+                Assert.Equal("\"2026-12-25T20:34:56.1234+08:00\"", expected);
+            }
+
             Assert.Equal(expected, JsonSerializer.Serialize(value, options));
             Assert.Equal(expected, JsonSerializer.Serialize(value.UtcDateTime, options));
         }
@@ -278,6 +283,16 @@ public sealed class IdentityControllerContractTests(PostgreSqlApiFixture fixture
             []);
         var adminToken = await LoginTokenAsync(client, admin.Username, "identity-crud-admin-password");
 
+        using var duplicateAgentRequest = new HttpRequestMessage(HttpMethod.Post, "/admin/agents")
+        {
+            Content = JsonContent.Create(new { username = admin.Username, password = "duplicate-agent-password" })
+        };
+        duplicateAgentRequest.Headers.Authorization =
+            new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", adminToken);
+        using var duplicateAgentResponse = await client.SendAsync(duplicateAgentRequest);
+        Assert.Equal(HttpStatusCode.BadRequest, duplicateAgentResponse.StatusCode);
+        Assert.Equal("用户名已存在", await ErrorMessageAsync(duplicateAgentResponse));
+
         using var anonymous = await client.GetAsync("/admin/users");
         Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
 
@@ -289,6 +304,7 @@ public sealed class IdentityControllerContractTests(PostgreSqlApiFixture fixture
             (
                 "{\"username\":1}",
                 "json: cannot unmarshal number into Go struct field createAgentRequest.username of type string"),
+            ("[]", "json: cannot unmarshal array into Go value of type controller.createAgentRequest"),
             ("", "EOF")
         };
         foreach (var (json, expectedError) in malformedAgentCases)

@@ -40,3 +40,14 @@ The worktree was clean on the current `dotnet` branch before Task 7. The initial
 - `dotnet build backend-dotnet\AiCs.slnx -c Release --no-restore` — **succeeded, 0 warnings, 0 errors**.
 - Focused contract attempt with `IdentityControllerContractTests`, `BootstrapAdminTests`, `AgentAuthenticationContractTests`, `RetrievalHealthContractTests`, and `AgentJsonDecodeErrorTests` — **27 total: 14 passed, 13 failed**. All 13 failures occurred during Testcontainers fixture initialization before assertions because Docker was unavailable at `npipe://./pipe/docker_engine`; no PostgreSQL-backed assertion passed. `docker info` also failed because the Docker Desktop server pipe `npipe:////./pipe/dockerDesktopLinuxEngine` was missing.
 - The independent mapper suite passed **6/6** after the fixes. The Docker-backed contract assertions remain unverified in this environment.
+
+## Valid re-review findings
+
+- Changed duplicate `/admin/agents` username failures to the Go endpoint response `用户名已存在`; the service error code remains unchanged.
+- Corrected top-level JSON type errors to name `controller.createAgentRequest` (for example, `[]`). Field-level type errors continue to use the Go struct/field form `createAgentRequest.username`.
+- Added a no-database duplicate-error mapping regression, `[]` decoder coverage, the HTTP duplicate-username contract assertion, and the same `[]` assertion in the HTTP contract.
+- TDD: before the fix, the targeted no-database suite failed on the two regressions as expected (duplicate returned `username already exists`; `[]` omitted the `controller.` qualifier), with **6 other cases passing**. After the fix, the mapper/error and timestamp tests passed **9/9**.
+- Release build: `dotnet build .\AiCs.slnx -c Release --no-restore` — **0 warnings, 0 errors**.
+- Docker-backed contracts were attempted once using `IdentityControllerContractTests|AgentAuthenticationContractTests`: **1 passed, 9 failed before their assertions** because Testcontainers could not connect to `npipe://./pipe/docker_engine` (Docker unavailable). The PostgreSQL HTTP duplicate-username assertion is therefore present but not verified in this environment.
+- Timestamp disposition: Go's MySQL configuration uses `loc=Local`, Go `time.Time` JSON retains that location offset, and this machine is `China Standard Time` (+08:00). `GoTimestampJsonConverter.ToLocalTime()` intentionally preserves shared local-time semantics rather than pinning +08:00. The test retains its dynamic local-time expectation and additionally checks the explicit Go-derived baseline `"2026-12-25T20:34:56.1234+08:00"` when the local offset is +08:00.
+- Package lockfiles remain unchanged and out of scope.

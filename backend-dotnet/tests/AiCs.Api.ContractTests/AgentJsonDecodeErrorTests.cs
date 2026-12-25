@@ -17,6 +17,7 @@ public sealed class AgentJsonDecodeErrorTests
     [InlineData(
         "{\"username\":1}",
         "json: cannot unmarshal number into Go struct field createAgentRequest.username of type string")]
+    [InlineData("[]", "json: cannot unmarshal array into Go value of type controller.createAgentRequest")]
     [InlineData("", "EOF")]
     public async Task CreateAgentMapsMalformedJsonToGoDecoderErrorsWithoutDatabase(
         string json,
@@ -37,6 +38,29 @@ public sealed class AgentJsonDecodeErrorTests
         var response = Assert.IsType<ObjectResult>(result);
         Assert.Equal(StatusCodes.Status400BadRequest, response.StatusCode);
         Assert.Equal("username and password are required", ErrorMessage(response.Value));
+    }
+
+    [Fact]
+    public void DuplicateUsernameMapsToGoErrorMessageWithoutDatabase()
+    {
+        var controller = new AdminUsersController(
+            null!,
+            new UserCommandService(null!, null!, null!, null!),
+            NullLogger<AdminUsersController>.Instance)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext()
+            }
+        };
+        var mapping = typeof(AdminUsersController).GetMethod(
+            "AgentCreationFailure",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+
+        var result = Assert.IsType<ObjectResult>(mapping!.Invoke(controller, ["user.username_exists"]));
+
+        Assert.Equal(StatusCodes.Status400BadRequest, result.StatusCode);
+        Assert.Equal("用户名已存在", ErrorMessage(result.Value));
     }
 
     private static async Task<IActionResult> InvokeCreateAgentAsync(string json)
