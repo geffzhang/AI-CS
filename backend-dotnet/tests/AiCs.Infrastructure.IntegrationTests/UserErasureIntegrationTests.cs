@@ -1,5 +1,6 @@
 using AiCs.Application.Users;
 using AiCs.Domain.Users;
+using AiCs.Domain.Users.Events;
 using AiCs.Infrastructure.Persistence;
 using AiCs.Infrastructure.Security;
 using Microsoft.Extensions.DependencyInjection;
@@ -160,6 +161,37 @@ public sealed class UserErasureIntegrationTests(PostgreSqlFixture fixture)
         return (long)version;
     }
 
+    private static async Task<long> CountUserReceiptAsync(string connectionString, Guid eventId)
+    {
+        await using var dataSource = NpgsqlDataSource.Create(connectionString);
+        await using var connection = await dataSource.OpenConnectionAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT count(*)
+            FROM projection_event_receipts
+            WHERE projection_name = 'users' AND event_id = @eventId
+            """,
+            connection);
+        command.Parameters.AddWithValue("eventId", eventId);
+        return (long)(await command.ExecuteScalarAsync())!;
+    }
+
+    private static async Task<bool> HasUserDataKeyAsync(UserIntegrationTestHost host, long userId)
+    {
+        var key = await host.Services.GetRequiredService<AiCs.Infrastructure.Security.IAggregateDataKeyStore>()
+            .GetAsync(
+                UserAggregate.AggregateType,
+                userId.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                CancellationToken.None);
+        if (key.IsFailure)
+        {
+            return false;
+        }
+
+        System.Security.Cryptography.CryptographicOperations.ZeroMemory(key.Value);
+        return true;
+    }
+
     [Fact]
     public async Task RebuildSkipsOnlyErasedUserPayloadsAndPreservesOtherUsers()
     {
@@ -213,6 +245,63 @@ public sealed class UserErasureIntegrationTests(PostgreSqlFixture fixture)
         var query = restarted.Services.GetRequiredService<IUserQueries>();
         Assert.True((await query.GetByIdAsync(erased.Value.Id, CancellationToken.None)).IsFailure);
         Assert.True((await query.GetByIdAsync(retained.Value.Id, CancellationToken.None)).IsSuccess);
+    }
+
+    [Fact]
+    public async Task ErasureReplayWithoutProjectionOutsideRebuildRollsBackAndRetainsKey()
+    {
+        var schema = $"missing_projection_{Guid.NewGuid():N}";
+        var connectionString = await CreateIsolatedSchemaConnectionStringAsync(schema);
+        try
+        {
+            await using var host = await UserIntegrationTestHost.StartAsync(connectionString);
+            var commands = host.Services.GetRequiredService<UserCommandService>();
+            var created = await commands.CreateUserAsync(
+                $"erase-missing-projection-{Guid.NewGuid():N}",
+                "erase-password",
+                "agent",
+                ["chat"]);
+            Assert.True(created.IsSuccess, created.Error?.Message);
+            var cursorBeforeErase = await GetUsersCursorAsync(connectionString);
+            await host.StopAsync();
+
+            var repository = host.Services.GetRequiredService<IUserEventRepository>();
+            var aggregate = await repository.LoadAsync(created.Value.Id, CancellationToken.None);
+            Assert.True(aggregate.IsSuccess, aggregate.Error?.Message);
+            var erase = aggregate.Value.Erase(DateTimeOffset.UtcNow);
+            Assert.True(erase.IsSuccess, erase.Error?.Message);
+            var erasedEvent = Assert.IsType<UserErasedEvent>(Assert.Single(erase.Value));
+            var expectedVersion = aggregate.Value.StreamVersion - 1;
+            var appended = await repository.AppendAsync(
+                aggregate.Value,
+                expectedVersion,
+                CancellationToken.None);
+            Assert.True(appended.IsSuccess, appended.Error?.Message);
+
+            await using (var dataSource = NpgsqlDataSource.Create(connectionString))
+            await using (var connection = await dataSource.OpenConnectionAsync())
+            await using (var deleteProjection = new NpgsqlCommand(
+                "DELETE FROM users WHERE id = @id",
+                connection))
+            {
+                deleteProjection.Parameters.AddWithValue("id", created.Value.Id);
+                Assert.Equal(1, await deleteProjection.ExecuteNonQueryAsync());
+            }
+
+            Assert.True(await HasUserDataKeyAsync(host, created.Value.Id));
+            var worker = host.Services.GetRequiredService<OrderedProjectionWorker>();
+            await Assert.ThrowsAsync<InvalidOperationException>(
+                () => worker.ProcessStreamAsync(UserAggregate.IdentityStreamId));
+
+            Assert.Equal(cursorBeforeErase, await GetUsersCursorAsync(connectionString));
+            Assert.Equal(0L, await CountUserReceiptAsync(connectionString, erasedEvent.EventId));
+            Assert.Equal(0L, await CountProjectedUserAsync(connectionString, created.Value.Id));
+            Assert.True(await HasUserDataKeyAsync(host, created.Value.Id));
+        }
+        finally
+        {
+            await DropIsolatedSchemaAsync(schema);
+        }
     }
 
     [Fact]

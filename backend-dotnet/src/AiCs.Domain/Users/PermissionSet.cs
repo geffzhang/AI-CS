@@ -58,6 +58,15 @@ public sealed class PermissionSet
     {
         if (string.Equals(role, "admin", StringComparison.Ordinal))
         {
+            if (values is not null)
+            {
+                var validation = Create(values);
+                if (validation.IsFailure)
+                {
+                    return Result.Failure<PermissionSet>(validation.Error);
+                }
+            }
+
             return Result.Success(new PermissionSet(AdministratorPermissionKeys));
         }
 

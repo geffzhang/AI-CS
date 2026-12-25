@@ -43,6 +43,23 @@ public sealed class PermissionSetTests
         Assert.Equal(AllPermissions, result.Value.Values);
     }
 
+    [Fact]
+    public void ForRoleRejectsUnknownAdministratorPermissionKeys()
+    {
+        var result = PermissionSet.ForRole("admin", ["chat", "billing"]);
+
+        Assert.True(result.IsFailure);
+    }
+
+    [Fact]
+    public void ForRoleValidatesAdministratorInputsAndReturnsAllPermissions()
+    {
+        var result = PermissionSet.ForRole("admin", [" chat ", "logs", "chat"]);
+
+        Assert.True(result.IsSuccess, result.Error?.Message);
+        Assert.Equal(AllPermissions, result.Value.Values);
+    }
+
     [Theory]
     [MemberData(nameof(InvalidLegacyPermissions))]
     public void InvalidOrEmptyLegacyAgentPermissionsDefaultToChat(string[]? permissions)

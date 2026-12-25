@@ -370,6 +370,7 @@ public sealed class UserProjectionApplier(
         UserErasedEvent erased,
         CancellationToken cancellationToken)
     {
+        var missingProjectionAllowed = IsMatchingRebuildErasure(erased);
         long? projectedVersion;
         await using (var readProjection = new NpgsqlCommand(
             "SELECT aggregate_version FROM users WHERE id = @id FOR UPDATE",
@@ -379,6 +380,13 @@ public sealed class UserProjectionApplier(
             readProjection.Parameters.AddWithValue("id", erased.UserId);
             var value = await readProjection.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
             projectedVersion = value is long version ? version : null;
+        }
+
+        if (!projectedVersion.HasValue && !missingProjectionAllowed)
+        {
+            throw new InvalidOperationException(
+                $"User {erased.UserId} erasure expected a projection at version {erased.UserVersion - 1}, " +
+                "but no projection exists.");
         }
 
         if (projectedVersion.HasValue && projectedVersion.Value != erased.UserVersion - 1)
@@ -398,7 +406,8 @@ public sealed class UserProjectionApplier(
         delete.Parameters.AddWithValue("id", erased.UserId);
         delete.Parameters.AddWithValue("expectedVersion", erased.UserVersion - 1);
         var deletedRows = await delete.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        if (deletedRows > 1 || (projectedVersion.HasValue && deletedRows != 1))
+        if ((projectedVersion.HasValue && deletedRows != 1)
+            || (!projectedVersion.HasValue && deletedRows != 0))
         {
             throw new InvalidOperationException("User erasure did not remove the expected projection row.");
         }
@@ -429,6 +438,15 @@ public sealed class UserProjectionApplier(
                 erased.AggregateVersion,
                 cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    private bool IsMatchingRebuildErasure(UserErasedEvent erased)
+    {
+        var rebuildContext = Volatile.Read(ref _rebuildContext);
+        return rebuildContext is not null
+            && erased.AggregateVersion <= rebuildContext.HeadVersion
+            && rebuildContext.Tombstones.TryGetValue(erased.UserId, out var erasedUserVersion)
+            && erased.UserVersion == erasedUserVersion;
     }
 
     private static async Task RequireSingleRowAsync(
