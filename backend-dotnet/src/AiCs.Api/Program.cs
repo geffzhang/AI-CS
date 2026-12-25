@@ -1,8 +1,12 @@
 using AiCs.Domain.Users;
 using AiCs.Domain.Users.Events;
+using AiCs.Api.Authentication;
+using AiCs.Application.Authentication;
 using AiCs.Infrastructure;
 using AiCs.Infrastructure.Persistence;
+using AiCs.Infrastructure.Security;
 using Compendium.Abstractions.EventSourcing;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.DependencyInjection;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -19,6 +23,18 @@ builder.Services.AddAiCsInfrastructure(
     typeof(UserProfileUpdatedEvent),
     typeof(UserPasswordChangedEvent),
     typeof(UserErasedEvent));
+builder.Services.AddSingleton(provider => new AgentTokenService(
+    TimeProvider.System,
+    provider.GetRequiredService<EncryptionKeyOptions>().HmacKey));
+builder.Services
+    .AddAuthentication(options =>
+    {
+        options.DefaultAuthenticateScheme = AgentTokenAuthenticationHandler.SchemeName;
+        options.DefaultChallengeScheme = AgentTokenAuthenticationHandler.SchemeName;
+    })
+    .AddScheme<AuthenticationSchemeOptions, AgentTokenAuthenticationHandler>(
+        AgentTokenAuthenticationHandler.SchemeName,
+        _ => { });
 builder.Services.AddControllers();
 var app = builder.Build();
 await app.Services.GetRequiredService<DatabaseInitializer>().InitializeAsync();
@@ -40,6 +56,7 @@ if (identityBarrier.IsFailure)
         $"The identity projection did not catch up before serving requests: {identityBarrier.Error.Message}");
 }
 
+app.UseAuthentication();
 app.MapControllers();
 app.Run();
 
