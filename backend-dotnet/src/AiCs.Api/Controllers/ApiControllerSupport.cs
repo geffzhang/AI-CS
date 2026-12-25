@@ -15,17 +15,16 @@ internal static class ApiControllerSupport
 
     public static async Task<JsonBody<T>> ReadJsonAsync<T>(
         HttpRequest request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<T> nullValueFactory)
         where T : class
     {
         try
         {
-            var value = await JsonSerializer.DeserializeAsync<T>(
-                    request.Body,
-                    RequestJsonOptions,
-                    cancellationToken)
-                .ConfigureAwait(false);
-            return value is null ? new JsonBody<T>(null, false) : new JsonBody<T>(value, true);
+            var json = await ReadRequestBodyAsync(request, cancellationToken).ConfigureAwait(false);
+            var firstJsonValue = GetFirstJsonValue(json);
+            var value = JsonSerializer.Deserialize<T>(firstJsonValue, RequestJsonOptions);
+            return new JsonBody<T>(value ?? nullValueFactory(), true);
         }
         catch (JsonException)
         {
@@ -40,13 +39,7 @@ internal static class ApiControllerSupport
         Func<T> nullValueFactory)
         where T : class
     {
-        using var reader = new StreamReader(
-            request.Body,
-            Encoding.UTF8,
-            detectEncodingFromByteOrderMarks: true,
-            bufferSize: 1024,
-            leaveOpen: true);
-        var json = await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+        var json = await ReadRequestBodyAsync(request, cancellationToken).ConfigureAwait(false);
         var firstJsonValue = GetFirstJsonValue(json);
         try
         {
@@ -57,6 +50,19 @@ internal static class ApiControllerSupport
         {
             return new JsonBody<T>(null, false, errorMapper(firstJsonValue, exception));
         }
+    }
+
+    private static async Task<string> ReadRequestBodyAsync(
+        HttpRequest request,
+        CancellationToken cancellationToken)
+    {
+        using var reader = new StreamReader(
+            request.Body,
+            Encoding.UTF8,
+            detectEncodingFromByteOrderMarks: true,
+            bufferSize: 1024,
+            leaveOpen: true);
+        return await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private static string GetFirstJsonValue(string json)

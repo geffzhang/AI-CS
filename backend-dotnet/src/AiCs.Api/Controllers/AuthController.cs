@@ -20,7 +20,8 @@ public sealed class AuthController(
     {
         var body = await ApiControllerSupport.ReadJsonAsync<LoginRequest>(
                 Request,
-                cancellationToken)
+                cancellationToken,
+                static () => new LoginRequest(null, null))
             .ConfigureAwait(false);
         if (!body.IsValid
             || string.IsNullOrEmpty(body.Value!.Username)

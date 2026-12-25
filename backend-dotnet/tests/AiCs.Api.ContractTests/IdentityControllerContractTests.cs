@@ -116,6 +116,17 @@ public sealed class IdentityControllerContractTests(PostgreSqlApiFixture fixture
         var token = loginBody.RootElement.GetProperty("ws_token").GetString();
         Assert.False(string.IsNullOrWhiteSpace(token));
 
+        using var trailingLoginRequest = new HttpRequestMessage(HttpMethod.Post, "/api/login")
+        {
+            Content = new StringContent(
+                $"{{\"username\":\"{username}\",\"password\":\"{password}\"}}garbage")
+        };
+        using var trailingLogin = await client.SendAsync(trailingLoginRequest);
+        using var trailingLoginBody = await JsonDocument.ParseAsync(
+            await trailingLogin.Content.ReadAsStreamAsync());
+        Assert.Equal(HttpStatusCode.OK, trailingLogin.StatusCode);
+        Assert.Equal(username, trailingLoginBody.RootElement.GetProperty("username").GetString());
+
         using var rootLogin = await client.PostAsJsonAsync("/login", new { username, password });
         using var rootLoginBody = await JsonDocument.ParseAsync(await rootLogin.Content.ReadAsStreamAsync());
         Assert.Equal(HttpStatusCode.OK, rootLogin.StatusCode);
@@ -282,6 +293,16 @@ public sealed class IdentityControllerContractTests(PostgreSqlApiFixture fixture
             "admin",
             []);
         var adminToken = await LoginTokenAsync(client, admin.Username, "identity-crud-admin-password");
+
+        using var nullUserRequest = new HttpRequestMessage(HttpMethod.Post, "/admin/users")
+        {
+            Content = new StringContent("null")
+        };
+        nullUserRequest.Headers.Authorization =
+            new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", adminToken);
+        using var nullUserResponse = await client.SendAsync(nullUserRequest);
+        Assert.Equal(HttpStatusCode.BadRequest, nullUserResponse.StatusCode);
+        Assert.Equal("用户名和密码不能为空", await ErrorMessageAsync(nullUserResponse));
 
         using var duplicateAgentRequest = new HttpRequestMessage(HttpMethod.Post, "/admin/agents")
         {

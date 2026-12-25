@@ -97,7 +97,8 @@ public sealed class AdminUsersController(
     {
         var body = await ApiControllerSupport.ReadJsonAsync<CreateUserRequest>(
                 Request,
-                cancellationToken)
+                cancellationToken,
+                static () => new CreateUserRequest(null, null, null, null, null, null))
             .ConfigureAwait(false);
         if (!body.IsValid)
         {
@@ -156,7 +157,8 @@ public sealed class AdminUsersController(
 
         var body = await ApiControllerSupport.ReadJsonAsync<UpdateUserRequest>(
                 Request,
-                cancellationToken)
+                cancellationToken,
+                static () => new UpdateUserRequest(null, null, null, null, null))
             .ConfigureAwait(false);
         if (!body.IsValid)
         {
@@ -278,7 +280,8 @@ public sealed class AdminUsersController(
 
         var body = await ApiControllerSupport.ReadJsonAsync<UpdatePasswordRequest>(
                 Request,
-                cancellationToken)
+                cancellationToken,
+                static () => new UpdatePasswordRequest(null, null))
             .ConfigureAwait(false);
         if (!body.IsValid)
         {

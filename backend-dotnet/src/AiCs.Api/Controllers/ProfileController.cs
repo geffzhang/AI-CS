@@ -73,7 +73,8 @@ public sealed class ProfileController(
 
         var body = await ApiControllerSupport.ReadJsonAsync<UpdateProfileRequest>(
                 Request,
-                cancellationToken)
+                cancellationToken,
+                static () => new UpdateProfileRequest(null, null, null))
             .ConfigureAwait(false);
         if (!body.IsValid)
         {
