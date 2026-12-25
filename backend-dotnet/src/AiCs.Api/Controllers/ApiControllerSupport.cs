@@ -47,16 +47,54 @@ internal static class ApiControllerSupport
             bufferSize: 1024,
             leaveOpen: true);
         var json = await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+        var firstJsonValue = GetFirstJsonValue(json);
         try
         {
-            var value = JsonSerializer.Deserialize<T>(json, RequestJsonOptions);
+            var value = JsonSerializer.Deserialize<T>(firstJsonValue, RequestJsonOptions);
             return new JsonBody<T>(value ?? nullValueFactory(), true);
         }
         catch (JsonException exception)
         {
-            return new JsonBody<T>(null, false, errorMapper(json, exception));
+            return new JsonBody<T>(null, false, errorMapper(firstJsonValue, exception));
         }
     }
+
+    private static string GetFirstJsonValue(string json)
+    {
+        var start = 0;
+        while (start < json.Length && IsJsonWhitespace(json[start]))
+        {
+            start++;
+        }
+
+        if (start == json.Length)
+        {
+            return json;
+        }
+
+        foreach (var literal in new[] { "null", "true", "false" })
+        {
+            if (json.AsSpan(start).StartsWith(literal, StringComparison.Ordinal))
+            {
+                return json[..(start + literal.Length)];
+            }
+        }
+
+        var utf8 = Encoding.UTF8.GetBytes(json);
+        var reader = new Utf8JsonReader(utf8);
+        try
+        {
+            using var document = JsonDocument.ParseValue(ref reader);
+            return Encoding.UTF8.GetString(utf8.AsSpan(0, checked((int)reader.BytesConsumed)));
+        }
+        catch (JsonException)
+        {
+            return json;
+        }
+    }
+
+    private static bool IsJsonWhitespace(char character) =>
+        character is ' ' or '\t' or '\r' or '\n';
 
     public static bool TryParseUnsignedRouteId(string? value, out ulong id) =>
         ulong.TryParse(

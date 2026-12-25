@@ -30,10 +30,13 @@ public sealed class AgentJsonDecodeErrorTests
         Assert.Equal(expectedError, ErrorMessage(response.Value));
     }
 
-    [Fact]
-    public async Task JsonNullIsValidAndFallsThroughToRequiredCredentialValidation()
+    [Theory]
+    [InlineData("null")]
+    [InlineData("nullx")]
+    [InlineData("{\"username\":null,\"password\":null}garbage")]
+    public async Task JsonNullWithTrailingDataIsValidAndFallsThroughToRequiredCredentialValidation(string json)
     {
-        var result = await InvokeCreateAgentAsync("null");
+        var result = await InvokeCreateAgentAsync(json);
 
         var response = Assert.IsType<ObjectResult>(result);
         Assert.Equal(StatusCodes.Status400BadRequest, response.StatusCode);

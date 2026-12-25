@@ -25,9 +25,9 @@ New contract-test files:
 
 The initial attempt to use `dotnet test --solution AiCs.slnx` was rejected by the installed VSTest CLI (`MSB1001`, unsupported `--solution` switch); rerunning with the supported solution path syntax above completed the full suite.
 
-## Environment limitation and remaining concern
+## Environment limitation and initial implementation snapshot
 
-PostgreSQL-backed endpoint/bootstrap tests require Testcontainers. Docker was unavailable at `npipe://./pipe/docker_engine`; the Docker service could not be started in this environment, and no local PostgreSQL fallback was available. Consequently those assertions remain unverified here. The agent-creation malformed-body contract currently asserts Go's `unexpected EOF` response for the `{` fixture; other malformed JSON spellings were not independently checked against Go.
+PostgreSQL-backed endpoint/bootstrap tests require Testcontainers. Docker was unavailable at `npipe://./pipe/docker_engine`; the Docker service could not be started in this environment, and no local PostgreSQL fallback was available. Consequently those assertions remain unverified here. At the initial implementation snapshot, the agent-creation malformed-body contract asserted Go's `unexpected EOF` response for the `{` fixture, and other malformed JSON spellings had not yet been independently checked against Go. The reviewer-follow-up sections below record the expanded decoder cases and results, superseding that snapshot.
 
 The worktree was clean on the current `dotnet` branch before Task 7. The initial API-contract `dotnet test` restore modified `backend-dotnet/src/AiCs.Api/packages.lock.json` and `backend-dotnet/tests/AiCs.Api.ContractTests/packages.lock.json`; after validation, both were returned to their exact pre-task content with targeted patches and were excluded from the Task 7 commit.
 
@@ -50,4 +50,13 @@ The worktree was clean on the current `dotnet` branch before Task 7. The initial
 - Release build: `dotnet build .\AiCs.slnx -c Release --no-restore` — **0 warnings, 0 errors**.
 - Docker-backed contracts were attempted once using `IdentityControllerContractTests|AgentAuthenticationContractTests`: **1 passed, 9 failed before their assertions** because Testcontainers could not connect to `npipe://./pipe/docker_engine` (Docker unavailable). The PostgreSQL HTTP duplicate-username assertion is therefore present but not verified in this environment.
 - Timestamp disposition: Go's MySQL configuration uses `loc=Local`, Go `time.Time` JSON retains that location offset, and this machine is `China Standard Time` (+08:00). `GoTimestampJsonConverter.ToLocalTime()` intentionally preserves shared local-time semantics rather than pinning +08:00. The test retains its dynamic local-time expectation and additionally checks the explicit Go-derived baseline `"2026-12-25T20:34:56.1234+08:00"` when the local offset is +08:00.
+- Package lockfiles remain unchanged and out of scope.
+
+## Final Task 7 review finding
+
+- **Reference disposition:** The reviewer's expected “invalid character after top-level value” message for `nullx` does not match the Go reference. Gin v1.10.1 `binding/json.go`'s `decodeJSON` performs one `json.NewDecoder(r).Decode(obj)` and then validates; it does not perform a second decode or check for trailing input. The verified Go stream decoder returns nil error for `nullx`, `{"username":"x"}garbage`, and `null 1`.
+- **Fix:** The agent-creation body reader now isolates/deserializes only the first complete JSON value and ignores following bytes, preserving the existing Go-mapped parse/type errors for that value. No database access is needed for the regression.
+- **TDD:** Before implementation, the new `nullx` and `{"username":null,"password":null}garbage` cases both failed with a trailing-character error instead of `username and password are required`. After implementation, decoder and timestamp tests passed **11/11**.
+- **Release build:** `dotnet build backend-dotnet\AiCs.slnx -c Release --no-restore` — **0 warnings, 0 errors**.
+- **Docker-backed API attempt:** Focused `IdentityControllerContractTests|BootstrapAdminTests|AgentAuthenticationContractTests|RetrievalHealthContractTests` — **21 total: 8 passed, 13 failed**. Each failure occurred during Testcontainers fixture startup because Docker endpoint `npipe://./pipe/docker_engine` was unavailable; PostgreSQL-backed assertions did not run and are not claimed as passing.
 - Package lockfiles remain unchanged and out of scope.
