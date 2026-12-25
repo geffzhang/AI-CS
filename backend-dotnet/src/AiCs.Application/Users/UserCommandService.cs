@@ -259,6 +259,15 @@ public sealed class UserCommandService(
                     "角色只能是 admin 或 agent"));
             }
 
+            if (request.Permissions is not null)
+            {
+                var validation = PermissionSet.ForRole(nextRole, request.Permissions);
+                if (validation.IsFailure)
+                {
+                    return Result.Failure<UserSummary>(validation.Error);
+                }
+            }
+
             var roleChanged = role is not null && !string.Equals(role, aggregate.Role, StringComparison.Ordinal);
             var shouldChangePermissions = roleChanged || (request.Permissions is not null && nextRole != "admin");
             PermissionSet? permissions = null;
