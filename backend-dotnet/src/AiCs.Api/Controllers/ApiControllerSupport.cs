@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 
@@ -29,6 +30,31 @@ internal static class ApiControllerSupport
         catch (JsonException)
         {
             return new JsonBody<T>(null, false);
+        }
+    }
+
+    public static async Task<JsonBody<T>> ReadJsonWithErrorMapperAsync<T>(
+        HttpRequest request,
+        CancellationToken cancellationToken,
+        Func<string, JsonException, string> errorMapper,
+        Func<T> nullValueFactory)
+        where T : class
+    {
+        using var reader = new StreamReader(
+            request.Body,
+            Encoding.UTF8,
+            detectEncodingFromByteOrderMarks: true,
+            bufferSize: 1024,
+            leaveOpen: true);
+        var json = await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var value = JsonSerializer.Deserialize<T>(json, RequestJsonOptions);
+            return new JsonBody<T>(value ?? nullValueFactory(), true);
+        }
+        catch (JsonException exception)
+        {
+            return new JsonBody<T>(null, false, errorMapper(json, exception));
         }
     }
 
@@ -64,7 +90,10 @@ internal static class ApiControllerSupport
     public static IActionResult Error(ControllerBase controller, int statusCode, string message) =>
         controller.StatusCode(statusCode, new ErrorResponse(message));
 
-    public readonly record struct JsonBody<T>(T? Value, bool IsValid)
+    public readonly record struct JsonBody<T>(
+        T? Value,
+        bool IsValid,
+        string? ErrorMessage = null)
         where T : class;
 
     private sealed record ErrorResponse(string Error);

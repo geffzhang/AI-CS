@@ -281,15 +281,38 @@ public sealed class IdentityControllerContractTests(PostgreSqlApiFixture fixture
         using var anonymous = await client.GetAsync("/admin/users");
         Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
 
-        using var malformedAgentRequest = new HttpRequestMessage(HttpMethod.Post, "/admin/agents")
+        var malformedAgentCases = new[]
         {
-            Content = new StringContent("{")
+            ("{", "unexpected EOF"),
+            ("not-json", "invalid character 'o' in literal null (expecting 'u')"),
+            ("{\"username\":}", "invalid character '}' looking for beginning of value"),
+            (
+                "{\"username\":1}",
+                "json: cannot unmarshal number into Go struct field createAgentRequest.username of type string"),
+            ("", "EOF")
         };
-        malformedAgentRequest.Headers.Authorization =
+        foreach (var (json, expectedError) in malformedAgentCases)
+        {
+            using var malformedAgentRequest = new HttpRequestMessage(HttpMethod.Post, "/admin/agents")
+            {
+                Content = new StringContent(json)
+            };
+            malformedAgentRequest.Headers.Authorization =
+                new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", adminToken);
+            using var malformedAgentResponse = await client.SendAsync(malformedAgentRequest);
+            Assert.Equal(HttpStatusCode.BadRequest, malformedAgentResponse.StatusCode);
+            Assert.Equal(expectedError, await ErrorMessageAsync(malformedAgentResponse));
+        }
+
+        using var nullAgentRequest = new HttpRequestMessage(HttpMethod.Post, "/admin/agents")
+        {
+            Content = new StringContent("null")
+        };
+        nullAgentRequest.Headers.Authorization =
             new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", adminToken);
-        using var malformedAgentResponse = await client.SendAsync(malformedAgentRequest);
-        Assert.Equal(HttpStatusCode.BadRequest, malformedAgentResponse.StatusCode);
-        Assert.Equal("unexpected EOF", await ErrorMessageAsync(malformedAgentResponse));
+        using var nullAgentResponse = await client.SendAsync(nullAgentRequest);
+        Assert.Equal(HttpStatusCode.BadRequest, nullAgentResponse.StatusCode);
+        Assert.Equal("username and password are required", await ErrorMessageAsync(nullAgentResponse));
 
         using var createRequest = new HttpRequestMessage(HttpMethod.Post, "/admin/users")
         {

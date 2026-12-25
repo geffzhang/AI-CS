@@ -29,4 +29,14 @@ The initial attempt to use `dotnet test --solution AiCs.slnx` was rejected by th
 
 PostgreSQL-backed endpoint/bootstrap tests require Testcontainers. Docker was unavailable at `npipe://./pipe/docker_engine`; the Docker service could not be started in this environment, and no local PostgreSQL fallback was available. Consequently those assertions remain unverified here. The agent-creation malformed-body contract currently asserts Go's `unexpected EOF` response for the `{` fixture; other malformed JSON spellings were not independently checked against Go.
 
-The existing modifications to `backend-dotnet/src/AiCs.Api/packages.lock.json` and `backend-dotnet/tests/AiCs.Api.ContractTests/packages.lock.json` predated this task and were left out of the Task 7 changes.
+The worktree was clean on the current `dotnet` branch before Task 7. The initial API-contract `dotnet test` restore modified `backend-dotnet/src/AiCs.Api/packages.lock.json` and `backend-dotnet/tests/AiCs.Api.ContractTests/packages.lock.json`; after validation, both were returned to their exact pre-task content with targeted patches and were excluded from the Task 7 commit.
+
+## Reviewer follow-up
+
+- Added a Go-compatible decoder-error mapper for `POST /admin/agents`, including empty input (`EOF`), truncated input (`unexpected EOF`), malformed literals, missing values, and struct-field type mismatches. Valid JSON `null` now follows Go's successful decode behavior and reaches required-credential validation.
+- Added no-database controller tests for `{`, `not-json`, `{"username":}`, `{"username":1}`, empty input, and `null`. Expanded endpoint contract coverage for the same malformed payloads.
+- TDD: before the production change, the focused mapper suite reported **5 failed, 1 passed**; after implementation, it reported **6 passed, 0 failed**.
+- Made each bootstrap test use a unique configured username; the create/idempotence/no-reset case reuses that username across restart, and the existing-agent test verifies it remains unpromoted with its original password.
+- `dotnet build backend-dotnet\AiCs.slnx -c Release --no-restore` — **succeeded, 0 warnings, 0 errors**.
+- Focused contract attempt with `IdentityControllerContractTests`, `BootstrapAdminTests`, `AgentAuthenticationContractTests`, `RetrievalHealthContractTests`, and `AgentJsonDecodeErrorTests` — **27 total: 14 passed, 13 failed**. All 13 failures occurred during Testcontainers fixture initialization before assertions because Docker was unavailable at `npipe://./pipe/docker_engine`; no PostgreSQL-backed assertion passed. `docker info` also failed because the Docker Desktop server pipe `npipe:////./pipe/dockerDesktopLinuxEngine` was missing.
+- The independent mapper suite passed **6/6** after the fixes. The Docker-backed contract assertions remain unverified in this environment.

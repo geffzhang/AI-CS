@@ -353,16 +353,18 @@ public sealed class AdminUsersController(
     [HttpPost("admin/agents")]
     public async Task<IActionResult> CreateAgent(CancellationToken cancellationToken)
     {
-        var body = await ApiControllerSupport.ReadJsonAsync<CreateAgentRequest>(
+        var body = await ApiControllerSupport.ReadJsonWithErrorMapperAsync(
                 Request,
-                cancellationToken)
+                cancellationToken,
+                GoAgentJsonErrorMapper.Map,
+                static () => new CreateAgentRequest(null, null, null, null))
             .ConfigureAwait(false);
         if (!body.IsValid)
         {
             return ApiControllerSupport.Error(
                 this,
                 StatusCodes.Status400BadRequest,
-                "unexpected EOF");
+                body.ErrorMessage ?? "unexpected EOF");
         }
 
         try
