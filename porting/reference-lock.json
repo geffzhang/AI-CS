@@ -30,5 +30,17 @@
       "logout", "token-after-logout", "logout-anonymous"
     ],
     "health": ["health-ok", "health-provider-error", "health-metrics"]
+  },
+  "chatCases": {
+    "conversations": [
+      "conversation-init", "conversation-resume", "conversation-detail", "conversation-contact",
+      "conversation-after-contact", "conversation-list", "conversation-search", "conversation-close",
+      "conversation-detail-closed"
+    ],
+    "messages": [
+      "message-init", "message-list-initial", "message-create-visitor", "message-list-after-visitor",
+      "message-create-agent", "message-read-visitor", "message-list-after-read", "message-close",
+      "message-create-reopens", "message-conversation-reopened", "message-close-final"
+    ]
   }
 }

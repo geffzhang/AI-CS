@@ -128,24 +128,24 @@ public sealed record AuthenticatedUser(long Id, string Username, string Role, IR
 **Interfaces:**
 - Existing groups `auth`, `users`, `profile`, and `health` retain their current case locks and behavior.
 - Update the existing Go self-comparison assertion to derive expected scenario and unique method/path totals from the selected locked corpus, rather than retaining the old `118 scenarios, 26 method/path combinations` literal.
-- Add `conversations` and `messages` groups. Each requires `auth` and `users`; each creates its own visitor conversation so the message corpus does not rely on mutable state left by another group.
+- Add `conversations` and `messages` groups. Both require `auth` and `users`; verification that includes `users` also includes `profile` cleanup between route-prefix passes, and `messages` requires `conversations` to preserve deterministic system-message alias order. Managed verification includes `health` for embedding-fixture attestation. Each chat group creates its own visitor conversation.
 - New scenario metadata binds `conversation_id` and `access_token` from successful initialization without writing the raw token to disk. Use typed aliases such as `@conversation:visitor` and `@access:visitor`; keep user aliases in the existing identity namespace.
 - Use distinct conversation/access aliases across the two groups because both groups execute in one runner state during the combined .NET replay.
 - Canonicalize conversation IDs, message IDs, and message-ID arrays by entity kind. A conversation ID numerically equal to a user ID must not alias to that user.
 - Add `queryParameters` as an encoded key/value object while preserving existing `query` semantics for `ws_token`. `conversation_id` references in path/query/body use the bound conversation alias. Visitor credentials may be sent through `X-Conversation-Token` or the `access_token` query parameter; the runner resolves either from process memory and never prints it.
 - Normalize conversation/message timestamps by typed entity alias, preserving Go's millisecond precision, ordering, freshness, and no-read-mutation checks rather than freezing runtime clock values into the corpus.
 
-- [ ] **Step 1: Add runner tests for the new corpus contracts**
+- [x] **Step 1: Add runner tests for the new corpus contracts**
 
-Add tests to `IdentityDiffTests` for: dependency rejection before any network request (`conversations` without `auth,users`, `messages` without `auth,users`); typed ID normalization where user and conversation IDs have the same numeric value; response access-token binding and replacement by a placeholder; stable timestamp canonicalization for repeated conversation/message reads; and a runtime access token absent from stdout, stderr, `scenarios.jsonl`, and `go.expected.jsonl`. Keep the existing corruption and secret tests unchanged.
+Add tests to `IdentityDiffTests` for: dependency rejection before any network request (`conversations` and `messages` without `auth,users`, `users` without `profile`, and `messages` without `conversations`); a resumed conversation carrying its visitor ID and an update marker; typed ID normalization where user and conversation IDs have the same numeric value; response access-token binding and replacement by a placeholder; stable timestamp canonicalization for repeated conversation/message reads; and a runtime access token absent from stdout, stderr, `scenarios.jsonl`, and `go.expected.jsonl`. Keep the existing corruption and secret tests unchanged.
 
-- [ ] **Step 2: Run the new tests and observe the preflight failure**
+- [x] **Step 2: Run the new tests and observe the preflight failure**
 
 Run: `python -B -m unittest -v porting.test_identity_diff.IdentityDiffTests`
 
 Expected: the new suite names fail as unknown suites and the typed-binding tests fail because the runner has no conversation/access-token namespace; existing tests continue to pass.
 
-- [ ] **Step 3: Extend the runner and lock**
+- [x] **Step 3: Extend the runner and lock**
 
 Add the two group names and explicit dependencies; add a separate `chatCases` mapping to `reference-lock.json` so the existing `identityCases` contract remains intact. Write the complete scenario JSONL rows and their case-name locks before recording; keep IDs and access tokens as runtime aliases. Validate all groups, including unselected groups, against their locks and route manifest before the first HTTP call. Add URL-encoded `queryParameters` without changing the existing `query` (`ws_token`) behavior. Support typed alias substitution in paths, query values, and JSON bodies; canonicalize generic response `id` according to `idKind`, explicit `conversation_id` as a conversation ID, and `message_ids` as message IDs. Assign deterministic message aliases when system messages first appear in a message list, then reuse those aliases in later responses. Extend timestamp normalization to conversation/message owners and preserve the existing identity checks. Add token binding for the Go init response shape `{ "conversation_id": ..., "status": ..., "access_token": ... }`; check the token's expected format, hold it only in memory, and normalize it to `@verified-access-token`. Preserve the fixture's fresh disposable MySQL setup and single-admin attestation; do not weaken either invariant.
 
@@ -161,17 +161,17 @@ Use this scenario shape in the checked-in JSONL (the runner binds the returned t
 
 The corresponding recorded init response contains `conversation_id` and the canonical `@verified-access-token`, never the runtime token itself. Keep the route path separate from query values so the route manifest remains a verb/path allow-list.
 
-- [ ] **Step 4: Capture and verify the Go corpus**
+- [x] **Step 4: Capture and verify the Go corpus**
 
 Run: `pwsh -NoProfile -File .\porting\Invoke-IdentityDiff.ps1 -Mode Record`
 
 Expected: the pinned Go fixture records both new groups from its fresh disposable MySQL database and exits with zero differences; captured JSONL contains no credentials or raw conversation access token.
 
-Then run: `pwsh -NoProfile -File .\porting\Invoke-IdentityDiff.ps1 -Mode Verify -Suite auth,users,conversations`
+Then run: `pwsh -NoProfile -File .\porting\Invoke-IdentityDiff.ps1 -Mode Verify -Suite auth,users,profile,health,conversations`
 
-Expected: pinned reference self-comparison passes and the report states actual scenario and method/path counts. Repeat with `-Suite auth,users,messages`.
+Expected: pinned reference self-comparison passes and the report states actual scenario and method/path counts. Include `profile` to clean users between the two route-prefix passes and `health` to exercise the managed embedding fixture. Repeat with `-Suite auth,users,profile,health,conversations,messages` so message aliases follow the same system-message creation order as recording.
 
-- [ ] **Step 5: Run runner unit tests and commit**
+- [x] **Step 5: Run runner unit tests and commit**
 
 Run: `python -B -m unittest -v porting.test_identity_diff.IdentityDiffTests`
 
@@ -531,9 +531,9 @@ Run: `python -B -m unittest -v porting.test_identity_diff`
 
 Run:
 
-`pwsh -NoProfile -File .\porting\Invoke-IdentityDiff.ps1 -Mode Verify -Suite auth,users,conversations`
+`pwsh -NoProfile -File .\porting\Invoke-IdentityDiff.ps1 -Mode Verify -Suite auth,users,profile,health,conversations`
 
-`pwsh -NoProfile -File .\porting\Invoke-IdentityDiff.ps1 -Mode Verify -Suite auth,users,messages`
+`pwsh -NoProfile -File .\porting\Invoke-IdentityDiff.ps1 -Mode Verify -Suite auth,users,profile,health,conversations,messages`
 
 Then run the `--chat` .NET differential host from Task 8.
 

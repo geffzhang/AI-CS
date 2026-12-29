@@ -27,22 +27,24 @@ function Assert-NoSecret([string]$text, [string]$source, [string]$allowedToken =
     }
 }
 
-function Confirm-JsonElement($element, [string]$source, [string]$token = '', [bool]$root = $true) {
+function Confirm-JsonElement(
+    $element, [string]$source, [string]$token = '', [bool]$root = $true, [string]$tokenField = ''
+) {
     switch ($element.ValueKind) {
         Object {
             $keys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
             foreach ($property in $element.EnumerateObject()) {
                 Assert ($keys.Add($property.Name)) "Duplicate JSON object key in $source (redacted)."
                 Assert-NoSecret $property.Name $source
-                if ($root -and $token -and $property.Name -ceq 'ws_token' -and $property.Value.ValueKind -eq 'String') {
+                if ($root -and $token -and $property.Name -ceq $tokenField -and $property.Value.ValueKind -eq 'String') {
                     Assert-NoSecret ($property.Value.GetString()) $source $token
                 } else {
-                    Confirm-JsonElement $property.Value $source $token $false
+                    Confirm-JsonElement $property.Value $source $token $false $tokenField
                 }
             }
         }
         Array {
-            foreach ($item in $element.EnumerateArray()) { Confirm-JsonElement $item $source $token $false }
+            foreach ($item in $element.EnumerateArray()) { Confirm-JsonElement $item $source $token $false $tokenField }
         }
         String {
             $value = $element.GetString()
@@ -57,7 +59,7 @@ function Confirm-JsonElement($element, [string]$source, [string]$token = '', [bo
     }
 }
 
-function Read-StrictJson([string]$json, [string]$source, [bool]$allowLoginToken = $false) {
+function Read-StrictJson([string]$json, [string]$source, [string]$allowedTokenField = '') {
     $options = [System.Text.Json.JsonDocumentOptions]::new()
     $options.MaxDepth = 30
     try { $document = [System.Text.Json.JsonDocument]::Parse($json, $options) }
@@ -65,14 +67,14 @@ function Read-StrictJson([string]$json, [string]$source, [bool]$allowLoginToken 
     try {
         $root = $document.RootElement
         $candidate = ''
-        if ($allowLoginToken -and $root.ValueKind -eq 'Object') {
+        if ($allowedTokenField -and $root.ValueKind -eq 'Object') {
             foreach ($property in $root.EnumerateObject()) {
-                if ($property.Name -ceq 'ws_token' -and $property.Value.ValueKind -eq 'String') {
+                if ($property.Name -ceq $allowedTokenField -and $property.Value.ValueKind -eq 'String') {
                     $candidate = $property.Value.GetString()
                 }
             }
         }
-        Confirm-JsonElement $root $source $candidate
+        Confirm-JsonElement $root $source $candidate $true $allowedTokenField
         try { return ,(ConvertFrom-Json -InputObject $json -AsHashtable -NoEnumerate -DateKind String) }
         catch { Assert $false "Invalid JSON in $source (redacted)." }
     } finally { $document.Dispose() }
@@ -138,7 +140,16 @@ function Require-Id($id, [string]$location) {
 
 function Expand-Input($value) {
     if ($value -is [string] -and $value.StartsWith('@')) {
-        if ($value.StartsWith('@id:')) { return $state.ids[$value.Substring(4)] }
+        if ($value -match '^@(id|conversation|message|access):(\w+)$') {
+            $kind = $Matches[1]
+            $alias = $Matches[2]
+            switch ($kind) {
+                'id' { return $state.ids[$alias] }
+                'conversation' { return $state.conversations[$alias] }
+                'message' { return $state.messages[$alias] }
+                'access' { return $state.accessTokens[$alias] }
+            }
+        }
         return $inputs[$value.Substring(1)]
     }
     if ($value -is [System.Collections.IDictionary]) {
@@ -176,49 +187,192 @@ function Read-Timestamp($value, [string]$location) {
     catch { Assert $false "$location must be a valid calendar timestamp." }
 }
 
-function Normalize-Body($value, [string]$path, [DateTimeOffset]$finished) {
+function Same-VisibleTimestamp([string]$left, [string]$right) {
+    $pattern = '^(?<base>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(?<fraction>\d{1,3}))?(?<offset>[+-]\d\d:\d\d)$'
+    $leftMatch = [regex]::Match($left, $pattern)
+    $rightMatch = [regex]::Match($right, $pattern)
+    Assert ($leftMatch.Success -and $rightMatch.Success) 'Timestamp comparison received an invalid value.'
+    $precision = [Math]::Min($leftMatch.Groups['fraction'].Length, $rightMatch.Groups['fraction'].Length)
+    $leftVisible = $leftMatch.Groups['base'].Value + $leftMatch.Groups['offset'].Value
+    $rightVisible = $rightMatch.Groups['base'].Value + $rightMatch.Groups['offset'].Value
+    if ($precision -gt 0) {
+        $leftVisible = $leftMatch.Groups['base'].Value + '.' + $leftMatch.Groups['fraction'].Value.Substring(0, $precision) + $leftMatch.Groups['offset'].Value
+        $rightVisible = $rightMatch.Groups['base'].Value + '.' + $rightMatch.Groups['fraction'].Value.Substring(0, $precision) + $rightMatch.Groups['offset'].Value
+    }
+    return $leftVisible -ceq $rightVisible
+}
+
+function Get-EntityId([string]$kind, [string]$alias) {
+    switch ($kind) {
+        'user' { return $state.ids[$alias] }
+        'conversation' { return $state.conversations[$alias] }
+        'message' { return $state.messages[$alias] }
+        default { Assert $false "Unknown entity kind at $alias." }
+    }
+}
+
+function Get-EntityAlias([string]$kind, $id, [string]$location, $visitorId = $null) {
+    Require-Id $id $location
+    $key = [string]$id
+    switch ($kind) {
+        'user' {
+            $alias = $state.reverse[$key]
+            Assert ($null -ne $alias) "Unbound identity at $location."
+            return $alias
+        }
+        'conversation' {
+            if (-not $state.reverseConversations.ContainsKey($key)) {
+                $alias = if ($null -ne $visitorId) { $state.visitorAliases[[string]$visitorId] } else { $null }
+                if (-not $alias) {
+                    $alias = "conversation$($state.nextConversationAlias)"
+                    $state.nextConversationAlias++
+                }
+                if ($state.conversations.ContainsKey($alias)) {
+                    Assert ($state.conversations[$alias] -eq $id) 'Conversation alias resolved to multiple identifiers.'
+                }
+                $state.conversations[$alias] = $id
+                $state.reverseConversations[$key] = $alias
+            }
+            $alias = $state.reverseConversations[$key]
+            return $alias
+        }
+        'message' {
+            if (-not $state.reverseMessages.ContainsKey($key)) {
+                $alias = "message$($state.nextMessageAlias)"
+                $state.nextMessageAlias++
+                $state.messages[$alias] = $id
+                $state.reverseMessages[$key] = $alias
+            }
+            return $state.reverseMessages[$key]
+        }
+        default { Assert $false "Unknown entity kind at $location." }
+    }
+}
+
+function Normalize-Body($value, [string]$path, [DateTimeOffset]$finished, [string]$idKind = '') {
     if ($value -is [System.Collections.IDictionary]) {
         $result = [System.Management.Automation.OrderedHashtable]::new()
-        $identity = $null
-        foreach ($key in @('id', 'user_id')) {
-            if ($value.Contains($key)) {
-                Require-Id $value[$key] "$path.$key"
-                $identity = $state.reverse[[string]$value[$key]]
-                Assert ($null -ne $identity) "Unbound identity at $path.$key."
-            }
+        $entityKind = $idKind
+        if ($path -match '(?:^|\.)last_message(?:\[|$)') { $entityKind = 'message' }
+        if (-not $entityKind) { $entityKind = 'user' }
+        $visitorId = if ($value.Contains('visitor_id')) { $value.visitor_id } else { $null }
+        $ownerAlias = $null
+        if ($value.Contains('id')) {
+            $ownerAlias = Get-EntityAlias $entityKind $value.id "$path.id" $visitorId
+        } elseif ($value.Contains('user_id')) {
+            $entityKind = 'user'
+            $ownerAlias = Get-EntityAlias $entityKind $value.user_id "$path.user_id"
+        } elseif ($value.Contains('conversation_id')) {
+            $entityKind = 'conversation'
+            $ownerAlias = Get-EntityAlias $entityKind $value.conversation_id "$path.conversation_id" $visitorId
         }
-        if ($value.Contains('created_at') -and $value.Contains('updated_at')) {
-            Assert ($null -ne $identity) "Unbound timestamp owner at $path."
+        $ownerKey = if ($ownerAlias) { "$entityKind`:$ownerAlias" } else { $null }
+        $hasWrite = $ownerKey -and $state.writes.ContainsKey($ownerKey)
+        if ($value.Contains('created_at')) {
+            Assert ($ownerKey) "Unbound timestamp owner at $path."
             $created = Read-Timestamp $value.created_at "$path.created_at"
-            $updated = Read-Timestamp $value.updated_at "$path.updated_at"
-            Assert ($created -le $updated -and $updated -le $finished.AddMilliseconds(1) -and
-                $created -ge $state.notBefore[$identity]) "Timestamp ordering or freshness violation at $path."
-            if ($state.times.ContainsKey($identity)) {
-                $previous = $state.times[$identity]
-                Assert ($created -eq $previous.created -and $updated -ge $previous.updated) "Timestamp regressed at $path."
-                if (-not $state.writes.ContainsKey($identity)) {
-                    Assert ($updated -eq $previous.updated) "Read changed updated_at at $path."
+            $notBefore = $state.notBefore[$ownerKey]
+            if ($null -eq $notBefore -and $entityKind -eq 'message' -and $value.Contains('conversation_id')) {
+                $conversationAlias = Get-EntityAlias 'conversation' $value.conversation_id "$path.conversation_id"
+                $notBefore = $state.notBefore["conversation:$conversationAlias"]
+                if ($null -eq $notBefore) { $notBefore = $now.AddMinutes(-15) }
+                $state.notBefore[$ownerKey] = $notBefore
+            }
+            if ($null -eq $notBefore) { $notBefore = $now.AddMinutes(-15) }
+            Assert ($created -le $finished.AddMilliseconds(1) -and $created -ge $notBefore) "Timestamp freshness violation at $path."
+            $updated = $null
+            if ($value.Contains('updated_at')) {
+                $updated = Read-Timestamp $value.updated_at "$path.updated_at"
+                Assert ($created -le $updated -and $updated -le $finished.AddMilliseconds(1)) "Timestamp ordering or freshness violation at $path."
+            }
+            if ($state.times.ContainsKey($ownerKey)) {
+                $previous = $state.times[$ownerKey]
+                $sameCreated = Same-VisibleTimestamp ([string]$value.created_at) $previous.createdText
+                Assert $sameCreated "created_at changed for $ownerKey at $path."
+                if ($null -ne $updated -and $null -ne $previous.updated) {
+                    $sameUpdated = Same-VisibleTimestamp ([string]$value.updated_at) $previous.updatedText
+                    Assert ($sameUpdated -or $updated -gt $previous.updated) "Timestamp regressed at $path."
+                    if (-not $hasWrite) {
+                        Assert $sameUpdated "Read changed updated_at at $path."
+                    }
                 }
             }
-            if ($state.writes.ContainsKey($identity)) {
-                $write = $state.writes[$identity]
+            if ($hasWrite -and $null -ne $updated) {
+                $write = $state.writes[$ownerKey]
                 Assert ($updated -ge $write.before -and $updated -le $write.after) "updated_at is outside the write interval at $path."
-                $state.writes.Remove($identity)
+                $state.writes.Remove($ownerKey)
             }
+            $ownerTimes = if ($state.times.ContainsKey($ownerKey)) { $state.times[$ownerKey] } else { @{} }
+            $ownerTimes.created = $created
+            $ownerTimes.createdText = [string]$value.created_at
+            if ($null -ne $updated) {
+                $ownerTimes.updated = $updated
+                $ownerTimes.updatedText = [string]$value.updated_at
+            }
+            $state.times[$ownerKey] = $ownerTimes
             $result.created_at = '@created'
-            $result.updated_at = if ($created -eq $updated) { '@created' } else { '@updated' }
-            $state.times[$identity] = @{ created = $created; updated = $updated }
+            if ($null -ne $updated) {
+                $result.updated_at = if ($entityKind -eq 'conversation' -and $state.changed.ContainsKey($ownerKey)) {
+                    '@updated'
+                } elseif ($created -eq $updated) {
+                    '@created'
+                } else {
+                    '@updated'
+                }
+            }
+        }
+        if ($value.Contains('last_seen_at') -and $value.last_seen_at) {
+            Assert ($ownerKey) "Unbound timestamp owner at $path.last_seen_at."
+            $lastSeen = Read-Timestamp $value.last_seen_at "$path.last_seen_at"
+            Assert ($lastSeen -le $finished.AddMilliseconds(1) -and $lastSeen -ge $now.AddMinutes(-15)) "Timestamp freshness violation at $path.last_seen_at."
+            $ownerTimes = if ($state.times.ContainsKey($ownerKey)) { $state.times[$ownerKey] } else { @{} }
+            if ($ownerTimes.ContainsKey('last_seen_at') -and -not $hasWrite) {
+                Assert ($lastSeen -eq $ownerTimes.last_seen_at) "Read changed last_seen_at at $path."
+            }
+            $ownerTimes.last_seen_at = $lastSeen
+            $state.times[$ownerKey] = $ownerTimes
+            $result.last_seen_at = '@last-seen'
+        }
+        if ($value.Contains('read_at') -and $value.read_at) {
+            $readAt = Read-Timestamp $value.read_at "$path.read_at"
+            Assert ($readAt -le $finished.AddMilliseconds(1) -and $readAt -ge $now.AddMinutes(-15)) "Timestamp freshness violation at $path.read_at."
+            $result.read_at = '@read'
         }
         foreach ($key in $value.Keys) {
             Assert ($key -cnotmatch '(?i)password|authorization|^x-agent-token$|secret|api_key|^ws_token$') "Credential-shaped response field at $path."
-            if ($key -cin @('id', 'user_id')) { $result[$key] = "@id:$($state.reverse[[string]$value[$key]])" }
-            elseif (-not $result.Contains($key)) { $result[$key] = Normalize-Body $value[$key] "$path.$key" $finished }
+            if ($key -cin @('created_at', 'updated_at', 'last_seen_at', 'read_at') -and $result.Contains($key)) { continue }
+            if ($key -ceq 'id') {
+                $alias = Get-EntityAlias $entityKind $value[$key] "$path.id"
+                $prefix = if ($entityKind -eq 'user') { 'id' } else { $entityKind }
+                $result[$key] = "@${prefix}:$alias"
+            } elseif ($key -ceq 'user_id') {
+                $alias = Get-EntityAlias 'user' $value[$key] "$path.user_id"
+                $result[$key] = "@id:$alias"
+            } elseif ($key -ceq 'conversation_id') {
+                $alias = Get-EntityAlias 'conversation' $value[$key] "$path.conversation_id" $visitorId
+                $result[$key] = "@conversation:$alias"
+            } elseif ($key -ceq 'message_ids') {
+                $result[$key] = @($value[$key] | ForEach-Object {
+                    $alias = Get-EntityAlias 'message' $_ "$path.message_ids"
+                    "@message:$alias"
+                })
+            } elseif ($key -ceq 'sender_id' -and (Is-Integer $value[$key]) -and $value[$key] -gt 0 -and
+                $state.reverse.ContainsKey([string]$value[$key])) {
+                $result[$key] = "@id:$($state.reverse[[string]$value[$key]])"
+            } elseif ($key -ceq 'access_token') {
+                Assert ($value[$key] -ceq '@verified-access-token') "Unbound access token at $path."
+                $result[$key] = '@verified-access-token'
+            } elseif (-not $result.Contains($key)) {
+                $childIdKind = $idKind
+                if ($key -ceq 'last_message') { $childIdKind = 'message' }
+                $result[$key] = Normalize-Body $value[$key] "$path.$key" $finished $childIdKind
+            }
         }
         return $result
     }
     if ($value -is [array]) {
         $items = for ($index = 0; $index -lt $value.Length; $index++) {
-            ,(Normalize-Body $value[$index] "$path[$index]" $finished)
+            ,(Normalize-Body $value[$index] "$path[$index]" $finished $idKind)
         }
         return ,@($items)
     }
@@ -236,7 +390,7 @@ function Json-Type($value) {
 
 function Safe-Value($value) {
     switch (Json-Type $value) {
-        string { if ($value -cmatch '^@(?:id:\w+|created|updated|verified-token|24h)$') { return $value }; return "<string:$($value.Length), redacted>" }
+        string { if ($value -cmatch '^@(?:id:\w+|conversation:\w+|message:\w+|created|updated|last-seen|read|verified-token|verified-access-token|24h)$') { return $value }; return "<string:$($value.Length), redacted>" }
         object { return '<object>' }
         array { return "<array:$($value.Length)>" }
         null { return 'null' }
@@ -278,17 +432,29 @@ function Compare-Json($expected, $actual, [string]$path) {
 }
 
 function Invoke-Scenario($scenario, [string]$prefix) {
-    $path = $prefix + $scenario.path
-    $actualPath = $path
-    foreach ($match in [regex]::Matches($path, '@id:(\w+)')) {
-        $id = $state.ids[$match.Groups[1].Value]
-        Require-Id $id 'Request identity'
+    $actualPath = $prefix + $scenario.path
+    foreach ($match in [regex]::Matches($actualPath, '@(id|conversation|message):(\w+)')) {
+        $kind = if ($match.Groups[1].Value -ceq 'id') { 'user' } else { $match.Groups[1].Value }
+        $id = Get-EntityId $kind $match.Groups[2].Value
+        Require-Id $id 'Request entity'
         $actualPath = $actualPath.Replace($match.Value, [string]$id)
     }
     $uri = [uri]::new($origin, $actualPath)
+    $queryParts = [Collections.Generic.List[string]]::new()
     if ($scenario.Contains('query')) {
+        $queryParts.Add('ws_token=' + [uri]::EscapeDataString([string]$state.tokens[$scenario.query]))
+    }
+    if ($scenario.Contains('queryParameters')) {
+        Assert ($scenario.queryParameters -is [System.Collections.IDictionary]) 'queryParameters must be a JSON object.'
+        foreach ($name in $scenario.queryParameters.Keys) {
+            $value = Expand-Input $scenario.queryParameters[$name]
+            $text = if ($null -eq $value) { '' } else { [string]$value }
+            $queryParts.Add([uri]::EscapeDataString([string]$name) + '=' + [uri]::EscapeDataString($text))
+        }
+    }
+    if ($queryParts.Count -gt 0) {
         $builder = [UriBuilder]::new($uri)
-        $builder.Query = 'ws_token=' + [uri]::EscapeDataString($state.tokens[$scenario.query])
+        $builder.Query = $queryParts -join '&'
         $uri = $builder.Uri
     }
     $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::new($scenario.method), $uri)
@@ -313,7 +479,10 @@ function Invoke-Scenario($scenario, [string]$prefix) {
         $status = [int]$response.StatusCode
         Assert-NoSecret $media 'response headers'
         Assert ($media -cmatch '^application/json(?:;|$)') "At $.content_type: expected JSON; actual non-JSON (redacted), status $status."
-        $body = Read-StrictJson $raw 'response' ($status -eq 200 -and $scenario.Contains('token'))
+        $allowedTokenField = ''
+        if ($status -eq 200 -and $scenario.Contains('token')) { $allowedTokenField = 'ws_token' }
+        elseif ($status -eq 200 -and $scenario.Contains('bindAccessToken')) { $allowedTokenField = 'access_token' }
+        $body = Read-StrictJson $raw 'response' $allowedTokenField
         if ($status -eq 200 -and $scenario.Contains('bind')) {
             $alias = $scenario.bind
             $value = if ($body.Contains('user')) { $body.user.id } else { $body.user_id }
@@ -323,7 +492,34 @@ function Invoke-Scenario($scenario, [string]$prefix) {
             $state.ids[$alias] = $value
             $state.reverse[[string]$value] = $alias
             $state.lastId = $value
-            $state.notBefore[$alias] = if ($alias -ceq 'admin') { $now.AddMinutes(-15) } else { $before.AddMilliseconds(-1) }
+            $state.notBefore["user:$alias"] = if ($alias -ceq 'admin') { $now.AddMinutes(-15) } else { $before.AddMilliseconds(-1) }
+        }
+        if ($status -eq 200 -and $scenario.Contains('bindConversation')) {
+            $alias = $scenario.bindConversation
+            Assert ($body.Contains('conversation_id')) 'Conversation binding response is missing conversation_id.'
+            $value = $body.conversation_id
+            Require-Id $value 'Created conversation'
+            if ($state.conversations.ContainsKey($alias)) {
+                Assert ($state.conversations[$alias] -eq $value) 'Conversation binding changed its identifier.'
+            } else {
+                Assert (-not $state.reverseConversations.ContainsKey([string]$value)) 'Conversation binding is duplicate.'
+                $state.conversations[$alias] = $value
+                $state.reverseConversations[[string]$value] = $alias
+                $state.notBefore["conversation:$alias"] = $before.AddSeconds(-1)
+            }
+        }
+        if ($status -eq 200 -and $scenario.Contains('bindAccessToken')) {
+            $alias = $scenario.bindAccessToken
+            Assert ($scenario.Contains('bindConversation') -and $body.Contains('access_token')) 'Access-token binding requires a conversation init response.'
+            $accessToken = $body.access_token
+            Assert ($accessToken -is [string] -and $accessToken -cmatch '^[a-f0-9]{64}$') 'Invalid conversation access token format.'
+            if ($state.accessTokens.ContainsKey($alias)) {
+                Assert ($state.accessTokens[$alias] -ceq $accessToken) 'Conversation access token changed during resume.'
+            } else {
+                $state.accessTokens[$alias] = $accessToken
+                $sensitive.Add($accessToken)
+            }
+            $body.access_token = '@verified-access-token'
         }
         if ($status -eq 200 -and $scenario.Contains('token')) {
             $id = $state.ids[$scenario.token]
@@ -335,20 +531,28 @@ function Invoke-Scenario($scenario, [string]$prefix) {
             $body.Remove('ws_token')
             $body.ws_token_exp = '@24h'
         }
-        if ($status -eq 200 -and $scenario.Contains('touch')) {
-            $state.writes[$scenario.touch] = @{ before = $before.AddMilliseconds(-1); after = $finished.AddMilliseconds(1) }
+        if ($status -eq 200) {
+            foreach ($touch in @(
+                @{ kind = 'user'; alias = if ($scenario.Contains('touch')) { $scenario.touch } else { $null } },
+                @{ kind = 'conversation'; alias = if ($scenario.Contains('touchConversation')) { $scenario.touchConversation } else { $null } },
+                @{ kind = 'message'; alias = if ($scenario.Contains('touchMessage')) { $scenario.touchMessage } else { $null } }
+            )) {
+                if ($touch.alias) {
+                    $key = "$($touch.kind):$($touch.alias)"
+                    $writeBefore = if ($touch.kind -eq 'user') { $before.AddMilliseconds(-1) } else { $before.AddSeconds(-1) }
+                    $state.writes[$key] = @{ before = $writeBefore; after = $finished.AddMilliseconds(1) }
+                    $state.changed[$key] = $true
+                }
+            }
         }
         if ($status -eq 200 -and $scenario.Contains('count')) {
             Assert ($body -is [array] -and $body.Length -eq $scenario.count) 'Expected a fresh disposable fixture or the stated user count.'
         }
-        $normalized = Normalize-Body $body '$.body' $finished
+        $state.responseBefore = $before
+        $idKind = if ($scenario.Contains('idKind')) { [string]$scenario.idKind } else { '' }
+        $normalized = Normalize-Body $body '$.body' $finished $idKind
         if ($status -eq 200 -and $scenario.Contains('token')) { $normalized.ws_token = '@verified-token' }
-        $wirePath = $request.RequestUri.AbsolutePath -creplace '(?<=/)[1-9]\d*(?=/|$)', {
-            $alias = $state.reverse[$_.Value]
-            Assert ($null -ne $alias) 'Actual request has an unbound identity.'
-            "@id:$alias"
-        }
-        $row = [ordered]@{ case = $prefix + '/' + $scenario.case; method = $request.Method.Method; path = $wirePath; status = $status; content_type = $media; body = $normalized }
+        $row = [ordered]@{ case = $prefix + '/' + $scenario.case; method = $request.Method.Method; path = $scenario.path; status = $status; content_type = $media; body = $normalized }
         return $row
     } finally {
         if ($null -ne $response) { $response.Dispose() }
@@ -361,7 +565,7 @@ $client = $null
 $fixture = $null
 try {
     $managed = -not $PSBoundParameters.ContainsKey('BaseUri')
-    $groups = @('auth', 'users', 'profile', 'health')
+    $groups = @('auth', 'users', 'profile', 'health', 'conversations', 'messages')
     Assert ($Mode -ne 'Record' -or -not $PSBoundParameters.ContainsKey('Suite')) 'Record does not accept -Suite.'
     Assert ($Mode -ne 'Record' -or ($managed -and -not $PSBoundParameters.ContainsKey('CorpusPath'))) 'Record does not accept BaseUri or CorpusPath; it owns the pinned Go fixture and canonical corpus.'
     $selectedGroups = $groups
@@ -380,6 +584,12 @@ try {
         Assert (-not $selectedSet.Contains('users') -or $selectedSet.Contains('auth')) "Suite 'users' requires 'auth'."
         Assert (-not $selectedSet.Contains('profile') -or
             ($selectedSet.Contains('auth') -and $selectedSet.Contains('users'))) "Suite 'profile' requires 'auth' and 'users'."
+        Assert (-not $selectedSet.Contains('users') -or $selectedSet.Contains('profile')) "Suite verification with 'users' requires 'profile' cleanup."
+        foreach ($chatSuite in @('conversations', 'messages')) {
+            Assert (-not $selectedSet.Contains($chatSuite) -or
+                ($selectedSet.Contains('auth') -and $selectedSet.Contains('users'))) "Suite '$chatSuite' requires 'auth' and 'users'."
+        }
+        Assert (-not $selectedSet.Contains('messages') -or $selectedSet.Contains('conversations')) "Suite 'messages' requires 'conversations'."
         $selectedGroups = @($groups | Where-Object { $selectedSet.Contains($_) })
     }
     $origin = $null
@@ -413,10 +623,15 @@ try {
         [Text.Encoding]::UTF8.GetByteCount($signingKey) -eq 32)) 'Inject a disposable ENCRYPTION_KEY.'
     $sensitive.Add($signingKey)
     $lock = Confirm-Reference
-    $required = @('GET /health', 'GET /health/metrics', 'POST /login', 'POST /logout',
+    $identityRequired = @('GET /health', 'GET /health/metrics', 'POST /login', 'POST /logout',
         'GET /admin/users', 'GET /admin/users/@id', 'POST /admin/users', 'PUT /admin/users/@id',
         'DELETE /admin/users/@id', 'PUT /admin/users/@id/password', 'POST /admin/agents',
         'GET /agent/profile/@id', 'PUT /agent/profile/@id')
+    $chatRequired = @('POST /conversation/init', 'GET /conversations/@id', 'PUT /conversations/@id/contact',
+        'GET /conversations', 'GET /conversations/search', 'POST /conversations/@id/close',
+        'POST /messages', 'GET /messages', 'PUT /messages/read')
+    $required = $identityRequired + $chatRequired
+    $allowed = $required + @('POST /conversations/internal', 'GET /conversations/ai-models')
     $cases = @{}
     $routes = @{}
     $scenarios = @{}
@@ -426,15 +641,18 @@ try {
         $dir = Join-Path $CorpusPath $group
         $scenarios[$group] = @(Read-JsonLines (Join-Path $dir 'scenarios.jsonl'))
         Assert ($scenarios[$group].Length -gt 0) "Empty scenario corpus: $group."
-        $pinned = @($lock.identityCases[$group])
+        $pinned = @(
+            if ($lock.identityCases.Contains($group)) { $lock.identityCases[$group] }
+            else { $lock.chatCases[$group] }
+        )
         $selected = @($scenarios[$group] | ForEach-Object { $_.case })
         Assert ($selected.Length -eq $pinned.Length -and -not (Compare-Object $pinned $selected -CaseSensitive)) "Required scenario case set differs: $group."
         $recorded[$group] = [Collections.Generic.List[object]]::new()
         foreach ($case in $scenarios[$group]) {
             Assert ($case.case -cmatch '^[a-z0-9-]+$' -and -not $cases.ContainsKey($case.case)) 'Invalid or duplicate scenario name.'
             $cases[$case.case] = $true
-            $route = "$($case.method) $($case.path -creplace '@id:\w+|no-id', '@id')"
-            Assert ($route -cin $required -and $case.path -cmatch '^/[a-z][a-z0-9/@:-]*$') 'Scenario uses a path outside the identity route manifest.'
+            $route = "$($case.method) $($case.path -creplace '@(?:id|conversation|message):\w+|no-id', '@id')"
+            Assert ($route -cin $allowed -and $case.path -cmatch '^/[a-z][a-z0-9/@:-]*$') 'Scenario uses a path outside the approved route manifest.'
             $routes[$route] = $true
         }
         if ($Mode -eq 'Verify') {
@@ -448,13 +666,30 @@ try {
             }
         }
     }
-    Assert ($routes.Count -eq $required.Length) "Scenario coverage incomplete ($($routes.Count)/$($required.Length) routes)."
+    foreach ($route in $required) {
+        Assert ($routes.ContainsKey($route)) "Scenario coverage incomplete for $route."
+    }
+    $conversationAliasesByVisitor = @{}
+    foreach ($group in @('conversations', 'messages')) {
+        foreach ($scenario in $scenarios[$group]) {
+            if ($scenario.Contains('bindConversation') -and $scenario.Contains('body') -and
+                $scenario.body.Contains('visitor_id')) {
+                $visitorKey = [string]$scenario.body.visitor_id
+                $alias = [string]$scenario.bindConversation
+                if ($conversationAliasesByVisitor.ContainsKey($visitorKey)) {
+                    Assert ($conversationAliasesByVisitor[$visitorKey] -ceq $alias) 'Visitor maps to multiple conversation aliases.'
+                } else {
+                    $conversationAliasesByVisitor[$visitorKey] = $alias
+                }
+            }
+        }
+    }
     $selectedScenarioCount = 0
     $selectedRoutes = @{}
     foreach ($group in $selectedGroups) {
         $selectedScenarioCount += $scenarios[$group].Length
         foreach ($scenario in $scenarios[$group]) {
-            $route = "$($scenario.method) $($scenario.path -creplace '@id:\w+|no-id', '@id')"
+            $route = "$($scenario.method) $($scenario.path -creplace '@(?:id|conversation|message):\w+|no-id', '@id')"
             $selectedRoutes[$route] = $true
         }
     }
@@ -488,7 +723,14 @@ try {
     $issues = [Collections.Generic.List[string]]::new()
     $now = [DateTimeOffset]::UtcNow
     foreach ($prefix in @('', '/api')) {
-        $state = @{ ids = @{}; reverse = @{}; tokens = @{}; times = @{}; notBefore = @{}; writes = @{}; lastId = 0 }
+        $state = @{
+            ids = @{}; reverse = @{}; tokens = @{}; accessTokens = @{}
+            conversations = @{}; reverseConversations = @{}; messages = @{}; reverseMessages = @{}
+            visitorAliases = $conversationAliasesByVisitor
+            times = @{}; notBefore = @{}; writes = @{}; changed = @{}; lastId = 0
+            nextConversationAlias = 1; nextMessageAlias = 1
+            responseBefore = $null
+        }
         foreach ($group in $selectedGroups) {
             foreach ($scenario in $scenarios[$group]) {
                 $script:context = "$prefix/$($scenario.case) $($scenario.method) $prefix$($scenario.path)"
