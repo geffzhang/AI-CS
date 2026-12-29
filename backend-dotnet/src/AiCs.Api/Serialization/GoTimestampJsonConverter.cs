@@ -21,10 +21,11 @@ public sealed class GoTimestampJsonConverter : JsonConverterFactory
         var local = value.ToLocalTime();
         var dateTime = local.DateTime;
         var formatted = dateTime.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture);
-        var fractionalTicks = dateTime.Ticks % TimeSpan.TicksPerSecond;
-        if (fractionalTicks != 0)
+        var fractionalMilliseconds =
+            dateTime.Ticks % TimeSpan.TicksPerSecond / TimeSpan.TicksPerMillisecond;
+        if (fractionalMilliseconds != 0)
         {
-            formatted += "." + fractionalTicks.ToString("D7", CultureInfo.InvariantCulture).TrimEnd('0');
+            formatted += "." + fractionalMilliseconds.ToString("D3", CultureInfo.InvariantCulture).TrimEnd('0');
         }
 
         var offset = local.Offset;

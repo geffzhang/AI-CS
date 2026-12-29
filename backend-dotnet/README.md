@@ -1,0 +1,145 @@
+# AI-CS .NET 10 backend
+
+This directory contains the .NET 10 identity API and its tests. The Go implementation and the pinned differential corpus remain the behavior reference.
+
+## Prerequisites
+
+- .NET 10 SDK. [`global.json`](global.json) requests SDK `10.0.100` and allows `latestFeature` roll-forward.
+- Docker Desktop or another Docker daemon for Testcontainers integration tests and the disposable PostgreSQL example below.
+- PowerShell 7.5+, Python 3, Git, and Go for the differential runner and Go reference checks.
+- NuGet restore uses the public `nuget.org` source configured in [`NuGet.Config`](NuGet.Config).
+
+Run the .NET commands from this directory:
+
+```powershell
+dotnet --version
+dotnet restore AiCs.slnx --configfile NuGet.Config
+dotnet build AiCs.slnx -c Release --no-restore
+dotnet test AiCs.slnx -c Release --no-build
+```
+
+The integration-test projects use Testcontainers and require Docker; a missing Docker daemon is a test failure, not a successful skip.
+
+## Configuration and startup
+
+The API requires `ConnectionStrings__Postgres` and `ENCRYPTION_KEY` in its process environment:
+
+- `ConnectionStrings__Postgres` is the PostgreSQL connection string.
+- `ENCRYPTION_KEY` must be exactly 64 hexadecimal characters or exactly 32 UTF-8 bytes.
+- `ADMIN_USERNAME` is optional and defaults to `admin`.
+- `ADMIN_PASSWORD` is optional. If it is absent, default-admin creation is skipped. If configured, the account is created only when the username does not already exist; startup does not replace an existing password.
+
+Before serving requests, startup initializes the Compendium PostgreSQL event-store schema, applies SQL migrations, validates the encryption key, recovers the identity projection, and waits for the projection to reach the identity stream version. Keep credentials and key material in environment variables; do not commit them or include them in logs.
+
+The following PowerShell example creates a fresh local-only PostgreSQL container, generates credentials in the current process, and starts the API on loopback. Stop the API with Ctrl+C; the `finally` block stops and removes the disposable container.
+
+```powershell
+$container = 'aics-local-' + [guid]::NewGuid().ToString('N')
+$dbPassword = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
+$environmentNames = @('ConnectionStrings__Postgres', 'ENCRYPTION_KEY', 'ADMIN_USERNAME', 'ADMIN_PASSWORD')
+$oldEnvironment = @{}
+foreach ($name in $environmentNames) {
+    $oldEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+}
+docker run --detach --rm --name $container --publish '127.0.0.1::5432' `
+    --env POSTGRES_DB=aics_local --env POSTGRES_USER=aics_local `
+    --env "POSTGRES_PASSWORD=$dbPassword" postgres:17.4
+if ($LASTEXITCODE -ne 0) { throw 'Could not start disposable PostgreSQL.' }
+try {
+    $port = [int]((docker port $container 5432/tcp).Split(':')[-1])
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    do {
+        docker exec $container pg_isready -U aics_local -d aics_local *> $null
+        if ($LASTEXITCODE -eq 0) { break }
+        Start-Sleep -Milliseconds 500
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if ($LASTEXITCODE -ne 0) { throw 'Disposable PostgreSQL did not become ready.' }
+
+    $env:ConnectionStrings__Postgres =
+        "Host=127.0.0.1;Port=$port;Database=aics_local;Username=aics_local;Password=$dbPassword"
+    $env:ENCRYPTION_KEY = [Convert]::ToHexString(
+        [Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+    $env:ADMIN_USERNAME = 'local-admin'
+    $env:ADMIN_PASSWORD = 'local-' + [guid]::NewGuid().ToString('N')
+    dotnet run --project src\AiCs.Api\AiCs.Api.csproj -c Release -- --urls http://127.0.0.1:18081
+}
+finally {
+    docker stop $container *> $null
+    foreach ($name in $environmentNames) {
+        [Environment]::SetEnvironmentVariable($name, $oldEnvironment[$name], 'Process')
+    }
+    $dbPassword = $null
+}
+```
+
+This example is for local development only. The generated database password, encryption key, and administrator password are not reusable credentials.
+
+## API routes
+
+The identity controllers expose each route under both the root prefix and `/api`:
+
+| Method | Root route | `/api` route |
+|---|---|---|
+| `POST` | `/login` | `/api/login` |
+| `POST` | `/logout` | `/api/logout` |
+| `GET` | `/admin/users` | `/api/admin/users` |
+| `GET` | `/admin/users/{id}` | `/api/admin/users/{id}` |
+| `POST` | `/admin/users` | `/api/admin/users` |
+| `PUT` | `/admin/users/{id}` | `/api/admin/users/{id}` |
+| `DELETE` | `/admin/users/{id}` | `/api/admin/users/{id}` |
+| `PUT` | `/admin/users/{id}/password` | `/api/admin/users/{id}/password` |
+| `POST` | `/admin/agents` | `/api/admin/agents` |
+| `GET` | `/agent/profile/{user_id}` | `/api/agent/profile/{user_id}` |
+| `PUT` | `/agent/profile/{user_id}` | `/api/agent/profile/{user_id}` |
+
+## Identity differential replay
+
+Run the identity corpus only against a fresh, empty disposable PostgreSQL database and the API started with temporary process-environment credentials. Set `ADMIN_USERNAME=identity-fixture-admin`, six distinct temporary passwords (`ADMIN_PASSWORD` and the five `IDENTITY_DIFF_*_PASSWORD` values), `ENCRYPTION_KEY`, and `IDENTITY_DIFF_DISPOSABLE=1`; never use a production or persistent database. The runner verifies the pinned references and all corpus files before sending requests. From the repository root, while the API is listening on port `18081`:
+
+```powershell
+pwsh -NoProfile -File .\porting\Invoke-IdentityDiff.ps1 `
+    -Mode Verify `
+    -BaseUri http://127.0.0.1:18081 `
+    -Suite auth,users,profile
+```
+
+`-Suite` limits executed scenarios, not preflight validation. Omit it to verify all identity suites. See [`porting/03-acceptance.md`](../porting/03-acceptance.md) for the fixed reference revisions, replay environment variables, measured results, and remaining gaps.
+
+`GET /health` and `GET /health/metrics` have the same root and `/api` route pairs when `IRetrievalHealth` is registered. The production API does not currently register a retrieval-health implementation, so it does not map those business-health routes. The differential test host below registers a deterministic fake; its results do not represent production retrieval readiness.
+
+## Controlled health differential host
+
+The test-only Kestrel executable listens only on `http://127.0.0.1:18082`. It does not connect to PostgreSQL or real AI/vector services:
+
+```powershell
+dotnet run --project tests\AiCs.Api.DifferentialTestHost\AiCs.Api.DifferentialTestHost.csproj -c Release
+```
+
+To run the health corpus integration test from the repository root, build the host first, then enable the test gate:
+
+```powershell
+Push-Location backend-dotnet
+try {
+    dotnet build tests\AiCs.Api.DifferentialTestHost\AiCs.Api.DifferentialTestHost.csproj -c Release
+    if ($LASTEXITCODE -ne 0) { throw 'Could not build the differential health host.' }
+}
+finally {
+    Pop-Location
+}
+$previousGate = [Environment]::GetEnvironmentVariable('AICS_HEALTH_HOST_INTEGRATION', 'Process')
+$env:AICS_HEALTH_HOST_INTEGRATION = '1'
+try {
+    python -B -m unittest -v porting.test_identity_diff.DifferentialHealthHostTests
+    if ($LASTEXITCODE -ne 0) { throw 'The health differential test failed.' }
+}
+finally {
+    [Environment]::SetEnvironmentVariable(
+        'AICS_HEALTH_HOST_INTEGRATION', $previousGate, 'Process')
+}
+```
+
+The test starts and stops its own host process. Do not start a second host on port `18082` while it runs.
+
+## Deferred scope
+
+This identity slice does not implement avatar storage, Supabase Storage, Pgvector/RAG, AI/MEAI service integration or AI configuration transfer, chat/session/message behavior, or WebSocket endpoints. These remain separate follow-up work; this API does not expose placeholder routes for them.

@@ -36,18 +36,18 @@ public sealed class IdentityControllerContractTests(PostgreSqlApiFixture fixture
     public sealed class GoTimestampJsonConverterContractTests
     {
         [Fact]
-        public void DateTimeTypesUseLocalRfc3339OffsetAndTrimOnlyTrailingFractionZeros()
+        public void DateTimeTypesUseLocalRfc3339OffsetAndMillisecondPrecision()
         {
             var options = new JsonSerializerOptions();
             options.Converters.Add(new GoTimestampJsonConverter());
             var value = new DateTimeOffset(2026, 12, 25, 12, 34, 56, TimeSpan.Zero)
-                .AddTicks(1_234_000);
+                .AddTicks(1_234_567);
             var local = value.ToLocalTime();
-            var expected = $"\"{local:yyyy-MM-dd'T'HH:mm:ss}.1234{Offset(local.Offset)}\"";
+            var expected = $"\"{local:yyyy-MM-dd'T'HH:mm:ss}.123{Offset(local.Offset)}\"";
 
             if (local.Offset == TimeSpan.FromHours(8))
             {
-                Assert.Equal("\"2026-12-25T20:34:56.1234+08:00\"", expected);
+                Assert.Equal("\"2026-12-25T20:34:56.123+08:00\"", expected);
             }
 
             Assert.Equal(expected, JsonSerializer.Serialize(value, options));

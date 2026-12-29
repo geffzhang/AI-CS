@@ -794,17 +794,20 @@ git commit -m "feat: expose identity and health endpoints" -m "Co-authored-by: C
 **文件：**
 - 新建：`backend-dotnet/README.md`
 - 修改：`porting/03-acceptance.md`
+- 修改：`porting/Invoke-IdentityDiff.ps1`、`porting/test_identity_diff.py`
+- 修改：`backend-dotnet/src/AiCs.Api/Serialization/GoTimestampJsonConverter.cs`、`backend-dotnet/src/AiCs.Api/Authentication/AgentTokenAuthenticationHandler.cs` 及对应 API contract tests（由差分验证发现的线路差异）
+- 新建：`backend-dotnet/tests/AiCs.Api.DifferentialTestHost/`，并加入 `backend-dotnet/AiCs.slnx`
 - 仅当 renderer 输出改变时修改：`porting/02-differences.md`
 
 **接口：**
 - 输入：已完成任务 1-7。
 - 输出：可复现的本地运行/测试说明，以及本切片的量化验收记录。
 
-- [ ] **步骤 1：编写本地配置说明**
+- [x] **步骤 1：编写本地配置说明**
 
 `backend-dotnet/README.md` 必须说明 SDK `10.0.100`/`latestFeature`、公开 NuGet restore、`ENCRYPTION_KEY` 格式、可选 `ADMIN_USERNAME`/`ADMIN_PASSWORD`、必需的 `ConnectionStrings__Postgres`、migration 行为、测试前置条件（Testcontainers 需要 Docker）、命令及本阶段实现的路由。明确说明头像、WebSocket、聊天、AI/MEAI、Supabase Storage 和 Pgvector 不在本计划范围内。
 
-- [ ] **步骤 2：运行最终验证**
+- [x] **步骤 2：运行最终验证并记录结果**
 
 在 `E:\GitHub\AI-CS\backend-dotnet` 运行：
 
@@ -816,22 +819,31 @@ dotnet test AiCs.slnx -c Release --no-build
 
 预期：构建零警告/错误；每个测试项目都有非零测试数；不得因缺少 PostgreSQL/Docker 而静默跳过测试。再从 `E:\GitHub\AI-CS\backend` 运行 `go test ./...`；任务 1 已确认当前 Go backend 文件与固定参照一致。
 
-- [ ] **步骤 3：对 .NET 重放 Go 语料（P1-03）**
+- [x] **步骤 3：对 .NET 重放 Go 语料（P1-03）**
 
 从仓库根目录运行，18081 为全新 .NET 身份实例，18082 为注入可控检索实现的测试宿主。脚本的 `-Suite` 按语料目录选择用例，不得把未选范围计入通过数。
 
 ```powershell
 .\porting\Invoke-IdentityDiff.ps1 -Mode Verify -BaseUri http://127.0.0.1:18081 -Suite auth,users,profile
-.\porting\Invoke-IdentityDiff.ps1 -Mode Verify -BaseUri http://127.0.0.1:18082 -Suite health
 ```
 
-验收分别记录：身份 11 × 2 = 22 条真实路由、业务健康 2 × 2 = 4 条模拟依赖契约，均要求用例非零、无缺失、未批准差异为零。真实健康及指标 4 条另列为未验收，不能合并成 26 条真实路由已通过。RAG 接入后对普通 Host 不带 `-Suite` 重放全部语料。
+`-Suite` 只筛选执行和比较的组；请求前仍必须校验全部固定引用、标准语料、期望文件和完整路由清单。`Record` 不接受 `-Suite`，省略 `-Suite` 时 `Verify` 仍执行全语料。
 
-- [ ] **步骤 4：记录量化结果**
+健康语料由 gated Python 集成测试启动并停止 `backend-dotnet/tests/AiCs.Api.DifferentialTestHost/`，再通过外部 PowerShell runner 访问仅绑定 `http://127.0.0.1:18082` 的 Kestrel fake。它不连接 PostgreSQL、真实 AI 或向量服务：
+
+```powershell
+$env:AICS_HEALTH_HOST_INTEGRATION = '1'
+python -B -m unittest -v porting.test_identity_diff.DifferentialHealthHostTests
+Remove-Item Env:\AICS_HEALTH_HOST_INTEGRATION
+```
+
+验收分别记录：身份 **112 个场景 / 22 个方法/路径组合**、健康 **6 个场景 / 4 个方法/路径组合**，均要求用例非零、无缺失、未批准差异为零。真实健康及指标 4 条另列为未验收，不能合并成 26 条真实路由已通过。RAG 接入后对普通 Host 不带 `-Suite` 重放全部语料。
+
+- [x] **步骤 4：记录量化结果**
 
 在 `porting/03-acceptance.md` 记录 SDK 版本、Release 构建警告/错误数、各项目测试总数/通过/失败/跳过数、PostgreSQL 集成状态、Go 基线结果、已实现路由和未解决依赖（头像/Storage、AI 配置转移实现、WebSocket/聊天、其他后端域）。C01/C02/C03 在本身份切片中只能标为部分覆盖，不得用身份测试声称整个后端范围已完成。
 
-- [ ] **步骤 5：提交并停止在本计划边界**
+- [x] **步骤 5：提交并停止在本计划边界**
 
 ```powershell
 git add backend-dotnet porting

@@ -126,7 +126,7 @@ public sealed class AgentTokenAuthenticationHandlerTests
             .ChallengeAsync(context, AgentTokenAuthenticationHandler.SchemeName, null);
 
         Assert.Equal(StatusCodes.Status401Unauthorized, context.Response.StatusCode);
-        Assert.Equal("application/json", context.Response.ContentType);
+        Assert.Equal("application/json; charset=utf-8", context.Response.ContentType);
         context.Response.Body.Position = 0;
         Assert.Equal(
             "{\"error\":\"未授权访问，请登录\"}",

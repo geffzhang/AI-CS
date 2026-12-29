@@ -1,6 +1,6 @@
-# 身份基线验收（任务 1）
+# 身份切片验收（任务 1 与任务 8）
 
-固定 Go `19b298db1d7e47f5532ddcea6051c2e9e3f2988d`，Compendium `c638eb2f2872335f4effcad4d7baabe2d81a1996`。此账只验收 Go 参照及差分器；.NET Host、Release 零警告零错误、非零 .NET 测试、PostgreSQL 和前端联调属于后续任务。
+固定 Go `19b298db1d7e47f5532ddcea6051c2e9e3f2988d`，Compendium `c638eb2f2872335f4effcad4d7baabe2d81a1996`。本账记录 Go 参照/差分器，以及 .NET 身份切片的量化验收；不代表其他后端域或生产检索健康能力完成。
 
 ## 重现
 
@@ -45,3 +45,23 @@ Remove-Item Env:\AICS_IDENTITY_INTEGRATION
 | 默认管理员启动检查 | 未设置口令 401；设置口令重启 200；更换启动口令再重启：原口令 200、新口令 401 |
 
 指标未初始化单独用 Go `httptest` 观察，不在正常性 HTTP 语料中。仅覆盖身份范围；不声称完成数据库历史迁移、.NET 行为等价或 WebSocket 验收。
+
+## .NET 10 身份切片（任务 8）
+
+在 `backend-dotnet` 目录使用 SDK `10.0.401`（`global.json` 的 `10.0.100` + `latestFeature`）。差分运行目标为全新、空的临时 PostgreSQL 数据库；凭据和加密密钥只通过进程环境传递。
+
+| 门槛 | 结果 |
+|---|---|
+| `dotnet build AiCs.slnx -c Release --no-restore` | 通过；0 警告、0 错误 |
+| Domain tests | 15/15 通过，0 失败，0 跳过 |
+| Application tests | 24/24 通过，0 失败，0 跳过 |
+| API contract tests | 64/64 通过，0 失败，0 跳过；包含时间戳毫秒精度和未授权响应 Content-Type 回归断言 |
+| Infrastructure integration tests | 47/48 通过，1 失败，0 跳过 |
+| 全部 .NET 测试 | 150/151 通过，1 失败，0 跳过 |
+| .NET 身份差分 | 112 个场景、22 个方法/路径组合、0 差异 |
+| 受控健康宿主差分 | 6 个场景、4 个方法/路径组合、0 差异 |
+| `go test -count=1 -json ./...` | 通过；2 个 Go 测试通过，其余包无测试文件 |
+
+唯一全量测试失败为 `PostgreSqlEventStoreTests.InitializesAnEmptyProjectionAndAppendsEventsWithOptimisticConcurrency`：全量运行断言空投影时观察到 33 个既有用户；同一测试单独过滤运行通过 1/1。该共享测试状态问题尚未修复，不能将全量 .NET 测试记为全绿。
+
+已映射身份 API 的根路径和 `/api` 路径，包括登录/登出、管理员用户与客服资料端点。健康差分仅由测试宿主注入 fake 完成；生产 API 尚未接入真实 `IRetrievalHealth`，4 条健康/指标路由仍未验收。头像/Supabase Storage、AI 配置转移、MEAI、Pgvector/RAG、聊天/会话/消息、WebSocket 及其他 Go 后端域仍未实现；C01/C02/C03 仅部分覆盖。

@@ -49,7 +49,7 @@ public sealed class AgentTokenAuthenticationHandler : AuthenticationHandler<Auth
     protected override async Task HandleChallengeAsync(AuthenticationProperties properties)
     {
         Response.StatusCode = StatusCodes.Status401Unauthorized;
-        Response.ContentType = "application/json";
+        Response.ContentType = "application/json; charset=utf-8";
         await Response.WriteAsync("{\"error\":\"未授权访问，请登录\"}", Encoding.UTF8);
     }
 
