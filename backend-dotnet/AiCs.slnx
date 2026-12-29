@@ -7,6 +7,7 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/AiCs.Api.ContractTests/AiCs.Api.ContractTests.csproj" />
+    <Project Path="tests/AiCs.Api.DifferentialTestHost/AiCs.Api.DifferentialTestHost.csproj" />
     <Project Path="tests/AiCs.Application.Tests/AiCs.Application.Tests.csproj" />
     <Project Path="tests/AiCs.Domain.Tests/AiCs.Domain.Tests.csproj" />
     <Project Path="tests/AiCs.Infrastructure.IntegrationTests/AiCs.Infrastructure.IntegrationTests.csproj" />

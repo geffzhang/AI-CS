@@ -5,8 +5,10 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import socket
 import subprocess
 import threading
+import time
 import unittest
 
 PORTING = Path(__file__).resolve().parent
@@ -222,6 +224,58 @@ class IdentityDiffTests(unittest.TestCase):
             previous = replacement
         final = next(row for row in rows if row["case"] == "login-old-password")
         self.assertEqual(final["body"]["password"], previous)
+
+
+@unittest.skipUnless(os.environ.get("AICS_HEALTH_HOST_INTEGRATION") == "1",
+                 "requires the built loopback health host")
+class DifferentialHealthHostTests(unittest.TestCase):
+    def test_health_suite_matches_the_pinned_corpus(self):
+        host_dll = (ROOT / "backend-dotnet" / "tests" / "AiCs.Api.DifferentialTestHost"
+                    / "bin" / "Release" / "net10.0"
+                    / "AiCs.Api.DifferentialTestHost.dll")
+        self.assertTrue(host_dll.is_file(), "Build the differential host before this test.")
+        process = subprocess.Popen(
+            ["dotnet", str(host_dll)], cwd=ROOT,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            encoding="utf-8", errors="replace")
+        output = []
+
+        def collect_output():
+            output.extend(process.stdout)
+
+        reader = threading.Thread(target=collect_output, daemon=True)
+        reader.start()
+        try:
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                if process.poll() is not None:
+                    reader.join(timeout=1)
+                    self.fail("".join(output))
+                try:
+                    with socket.create_connection(("127.0.0.1", 18082), timeout=0.25):
+                        break
+                except OSError:
+                    time.sleep(0.1)
+            else:
+                self.fail("The loopback health host did not start on port 18082.")
+            self.assertIsNone(process.poll(), "The differential host exited during startup.")
+            result = invoke(
+                "-Mode", "Verify", "-BaseUri", "http://127.0.0.1:18082",
+                "-Suite", "health", timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(
+                "6 scenarios, 4 method/path combinations, zero differences.",
+                result.stdout)
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+            reader.join(timeout=5)
+            process.stdout.close()
 
 
 @unittest.skipUnless(os.environ.get("AICS_IDENTITY_INTEGRATION") == "1", "requires local disposable Docker fixture")
