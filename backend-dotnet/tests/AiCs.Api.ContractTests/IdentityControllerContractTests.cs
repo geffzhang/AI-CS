@@ -137,11 +137,18 @@ public sealed class IdentityControllerContractTests(PostgreSqlApiFixture fixture
                 rootLoginBody.RootElement.GetProperty(property).ToString());
         }
 
-        using var logout = await client.PostAsync("/logout", content: null);
+        using var logoutRequest = new HttpRequestMessage(HttpMethod.Post, "/logout");
+        logoutRequest.Headers.Authorization =
+            new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        using var logout = await client.SendAsync(logoutRequest);
         using var logoutBody = await JsonDocument.ParseAsync(await logout.Content.ReadAsStreamAsync());
         Assert.Equal(HttpStatusCode.OK, logout.StatusCode);
         Assert.Equal("退出成功", logoutBody.RootElement.GetProperty("message").GetString());
-        using var apiLogout = await client.PostAsync("/api/logout", content: null);
+
+        using var apiLogoutRequest = new HttpRequestMessage(HttpMethod.Post, "/api/logout");
+        apiLogoutRequest.Headers.Authorization =
+            new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        using var apiLogout = await client.SendAsync(apiLogoutRequest);
         Assert.Equal(HttpStatusCode.OK, apiLogout.StatusCode);
 
         using var protectedRequest = new HttpRequestMessage(HttpMethod.Get, "/admin/users");
@@ -519,8 +526,22 @@ public sealed class IdentityControllerContractTests(PostgreSqlApiFixture fixture
     private static void AssertTimestamp(string? value)
     {
         Assert.NotNull(value);
-        Assert.EndsWith("+08:00", value, StringComparison.Ordinal);
+        Assert.True(DateTimeOffset.TryParse(
+            value,
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.None,
+            out var timestamp));
+        Assert.Equal(TimeZoneInfo.Local.GetUtcOffset(timestamp), timestamp.Offset);
+
         var dot = value.IndexOf('.');
-        Assert.True(dot < 0 || value.IndexOf('+', dot) - dot is >= 2 and <= 8);
+        if (dot >= 0)
+        {
+            var offsetStart = value.EndsWith('Z')
+                ? value.Length - 1
+                : Math.Max(value.LastIndexOf('+'), value.LastIndexOf('-'));
+            var fractionalDigits = offsetStart - dot - 1;
+            Assert.InRange(fractionalDigits, 1, 7);
+            Assert.NotEqual('0', value[offsetStart - 1]);
+        }
     }
 }

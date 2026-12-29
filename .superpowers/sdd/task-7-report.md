@@ -96,3 +96,12 @@ The worktree was clean on the current `dotnet` branch before Task 7. The initial
 - **Combined verification:** `dotnet test backend-dotnet\tests\AiCs.Api.ContractTests\AiCs.Api.ContractTests.csproj -c Release --no-restore --filter "FullyQualifiedName~RequestJsonCompatibilityTests|FullyQualifiedName~AgentJsonDecodeErrorTests|FullyQualifiedName~RetrievalHealthContractTests"` passed **39/39**.
 - **Release build:** `dotnet build backend-dotnet\AiCs.slnx -c Release --no-restore` succeeded with **0 warnings and 0 errors**.
 - No PostgreSQL tests were repeated; Docker remains unavailable, so database-backed API/bootstrap assertions remain unverified.
+
+## Final closeout review findings
+
+- **Unsigned route parsing:** Verified against Go `strconv.ParseUint(value, 10, 64)`: `+1`, `-1`, and whitespace-padded values are invalid; leading zeroes are valid. Added a no-database `+1` profile route regression. RED returned 500 after incorrectly accepting `+1` and reaching the command service; changed the shared route parser to `NumberStyles.None`; the focused route/request-compatibility tests passed **14/14**.
+- **Logout token contract:** The original test already sent the logged-in token on the protected request after logout (which returned 403 for the agent role, rather than 401), but did not send it on either logout request. Updated root and `/api` logout requests to include the login token so the test covers the intended no-revocation scenario. This integration assertion remains Docker-blocked.
+- **Timestamp timezone:** Replaced the hard-coded `+08:00` check with parsed RFC3339 offset comparison against `TimeZoneInfo.Local` at the represented timestamp; retained fractional precision/trailing-zero checks. This matches Go's configured `loc=Local` without assuming the test host timezone.
+- **Combined no-container verification:** `dotnet test backend-dotnet\tests\AiCs.Api.ContractTests\AiCs.Api.ContractTests.csproj -c Release --no-restore --filter "FullyQualifiedName~RequestJsonCompatibilityTests|FullyQualifiedName~AgentJsonDecodeErrorTests|FullyQualifiedName~RetrievalHealthContractTests|FullyQualifiedName~GoTimestampJsonConverterContractTests"` passed **41/41**.
+- **Release build:** `dotnet build backend-dotnet\AiCs.slnx -c Release --no-restore` succeeded with **0 warnings and 0 errors**.
+- No PostgreSQL integration tests were rerun; Docker-backed assertions remain unverified.

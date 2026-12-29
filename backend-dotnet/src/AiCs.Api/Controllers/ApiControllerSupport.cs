@@ -105,7 +105,7 @@ internal static class ApiControllerSupport
     public static bool TryParseUnsignedRouteId(string? value, out ulong id) =>
         ulong.TryParse(
             value,
-            NumberStyles.AllowLeadingSign,
+            NumberStyles.None,
             CultureInfo.InvariantCulture,
             out id);
 

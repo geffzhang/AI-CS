@@ -126,6 +126,27 @@ public sealed class RequestJsonCompatibilityTests
     }
 
     [Fact]
+    public async Task ProfileRejectsPlusSignInRouteIdLikeGoParseUint()
+    {
+        var controller = new ProfileController(
+            new UserCommandService(null!, null!, null!, null!),
+            NullLogger<ProfileController>.Instance);
+        SetRequest(
+            controller,
+            string.Empty,
+            ("user_id", "+1"),
+            new ClaimsPrincipal(new ClaimsIdentity(
+                [new Claim(ClaimTypes.NameIdentifier, "1")],
+                "test")));
+
+        var result = await controller.GetProfile(CancellationToken.None);
+
+        var response = Assert.IsType<ObjectResult>(result);
+        Assert.Equal(StatusCodes.Status400BadRequest, response.StatusCode);
+        Assert.Equal("user_id 不合法", ErrorMessage(response.Value));
+    }
+
+    [Fact]
     public async Task ProfileUpdateReadsJsonOnlyAfterSelfCheckAndAcceptsNullFirstValue()
     {
         var controller = new ProfileController(
