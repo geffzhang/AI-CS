@@ -15,6 +15,7 @@ public sealed class AgentJsonDecodeErrorTests
     [InlineData("not-json", "invalid character 'o' in literal null (expecting 'u')")]
     [InlineData("{\"username\":}", "invalid character '}' looking for beginning of value")]
     [InlineData("{bad:1}", "invalid character 'b' looking for beginning of object key string")]
+    [InlineData("{bad:1", "invalid character 'b' looking for beginning of object key string")]
     [InlineData("{'username':'x'}", "invalid character '\\'' looking for beginning of object key string")]
     [InlineData("{\"username\":\"x\",bad:1}", "invalid character 'b' looking for beginning of object key string")]
     [InlineData(
@@ -25,6 +26,9 @@ public sealed class AgentJsonDecodeErrorTests
         "invalid character 'b' looking for beginning of object key string")]
     [InlineData(
         "{\"username\":\"😀\",bad:1}",
+        "invalid character 'b' looking for beginning of object key string")]
+    [InlineData(
+        "{\n  \"username\": \"é\",\n  bad:1",
         "invalid character 'b' looking for beginning of object key string")]
     [InlineData(
         "{\"username\":1}",

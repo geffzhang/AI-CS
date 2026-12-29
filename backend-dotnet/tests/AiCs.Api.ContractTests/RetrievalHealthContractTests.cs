@@ -93,6 +93,21 @@ public sealed class RetrievalHealthContractTests
         Assert.True(retrievalHealth.VectorSearchPerformed);
     }
 
+    [Fact]
+    public async Task ThrownHealthCheckFailureReturnsGoCompatibleUnavailableResponse()
+    {
+        const string errorMessage = "embedding transport failed";
+        await using var app = await CreateHostAsync(new ThrowingRetrievalHealth(errorMessage));
+        using var client = app.GetTestClient();
+
+        using var response = await client.GetAsync("/health");
+        using var body = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Equal("unhealthy", body.RootElement.GetProperty("status").GetString());
+        Assert.Equal(errorMessage, body.RootElement.GetProperty("error").GetString());
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -210,6 +225,15 @@ public sealed class RetrievalHealthContractTests
         }
 
         public IReadOnlyDictionary<string, double> GetMetrics() => metrics;
+    }
+
+    private sealed class ThrowingRetrievalHealth(string errorMessage) : IRetrievalHealth
+    {
+        public Task<Result> CheckAsync(CancellationToken cancellationToken) =>
+            throw new InvalidOperationException(errorMessage);
+
+        public IReadOnlyDictionary<string, double> GetMetrics() =>
+            throw new InvalidOperationException("Metrics are irrelevant to the failed health check.");
     }
 }
 

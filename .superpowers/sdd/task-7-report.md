@@ -88,3 +88,11 @@ The worktree was clean on the current `dotnet` branch before Task 7. The initial
 - **Compatibility verification:** `RequestJsonCompatibilityTests|AgentJsonDecodeErrorTests` passed **29/29**.
 - **Release build:** `dotnet build backend-dotnet\AiCs.slnx -c Release --no-restore` succeeded with **0 warnings and 0 errors**.
 - Docker-backed assertions remain unverified from the prior Testcontainers attempts; this mapping-only fix did not alter database behavior.
+
+## Final resumed review findings
+
+- **Malformed JSON before EOF:** Added `{bad:1` to the Go-compatible decoder cases. Before the fix, the test failed because the mapper returned `unexpected EOF`; Go's decoder reports `invalid character 'b' looking for beginning of object key string`. EOF classification now applies only when the parser error position reaches the end of the input. The focused decoder suite passed **17/17**, including single-line and multiline Unicode prefixes.
+- **Thrown health check:** Added a no-database HTTP contract where `IRetrievalHealth.CheckAsync` throws. Before the fix, the endpoint returned 500 instead of Go's 503 unhealthy response. It now logs the exception and returns 503 with `status: unhealthy` and the original error message. The focused test passed **1/1**; cancellation remains rethrown.
+- **Combined verification:** `dotnet test backend-dotnet\tests\AiCs.Api.ContractTests\AiCs.Api.ContractTests.csproj -c Release --no-restore --filter "FullyQualifiedName~RequestJsonCompatibilityTests|FullyQualifiedName~AgentJsonDecodeErrorTests|FullyQualifiedName~RetrievalHealthContractTests"` passed **39/39**.
+- **Release build:** `dotnet build backend-dotnet\AiCs.slnx -c Release --no-restore` succeeded with **0 warnings and 0 errors**.
+- No PostgreSQL tests were repeated; Docker remains unavailable, so database-backed API/bootstrap assertions remain unverified.

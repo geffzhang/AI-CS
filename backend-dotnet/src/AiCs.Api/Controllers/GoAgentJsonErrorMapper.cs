@@ -81,7 +81,8 @@ internal static class GoAgentJsonErrorMapper
             return "EOF";
         }
 
-        if (HasUnclosedJsonStructure(trimmed) || IsIncompleteLiteral(trimmed))
+        if (IsErrorAtEndOfInput(json, exception)
+            && (HasUnclosedJsonStructure(trimmed) || IsIncompleteLiteral(trimmed)))
         {
             return "unexpected EOF";
         }
@@ -327,6 +328,31 @@ internal static class GoAgentJsonErrorMapper
         }
 
         return characterIndex < json.Length ? characterIndex : json.Length - 1;
+    }
+
+    private static bool IsErrorAtEndOfInput(string json, JsonException exception)
+    {
+        var line = (int)(exception.LineNumber ?? 0);
+        var lineStart = 0;
+        for (var currentLine = 0; currentLine < line; currentLine++)
+        {
+            var newline = json.IndexOf('\n', lineStart);
+            if (newline < 0)
+            {
+                return true;
+            }
+
+            lineStart = newline + 1;
+        }
+
+        var lineEnd = json.IndexOf('\n', lineStart);
+        if (lineEnd < 0)
+        {
+            lineEnd = json.Length;
+        }
+
+        var lineLengthInBytes = Encoding.UTF8.GetByteCount(json.AsSpan(lineStart, lineEnd - lineStart));
+        return (exception.BytePositionInLine ?? 0) >= lineLengthInBytes;
     }
 
     private static bool IsSupportedAgentField(string field) =>

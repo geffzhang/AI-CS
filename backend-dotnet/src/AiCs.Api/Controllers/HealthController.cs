@@ -32,10 +32,9 @@ public sealed class HealthController(
         catch (Exception exception)
         {
             logger.LogError(exception, "Retrieval health check failed unexpectedly.");
-            return ApiControllerSupport.Error(
-                this,
-                StatusCodes.Status500InternalServerError,
-                "健康检查失败");
+            return StatusCode(
+                StatusCodes.Status503ServiceUnavailable,
+                new { status = "unhealthy", error = exception.Message });
         }
     }
 
