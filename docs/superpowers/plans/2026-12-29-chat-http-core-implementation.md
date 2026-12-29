@@ -58,7 +58,7 @@
 | `backend-dotnet/tests/AiCs.Application.Tests/UserCommandServiceTests.cs` | Update the existing authenticated-user query fake for the added effective-permissions field. |
 | `backend-dotnet/tests/AiCs.Api.ContractTests/RequestJsonCompatibilityTests.cs` | Update the existing authenticated-user query fake for the added effective-permissions field. |
 | `backend-dotnet/tests/AiCs.Infrastructure.IntegrationTests/ConversationProjectionTests.cs` | PostgreSQL stream isolation, persistence, rebuild, and read-model integration tests. |
-| `backend-dotnet/tests/AiCs.Infrastructure.IntegrationTests/ConversationEventRepositoryTests.cs` | Encrypted payload, optimistic concurrency, DEK cleanup, visitor lock, and projection barrier tests. |
+| `backend-dotnet/tests/AiCs.Infrastructure.IntegrationTests/ConversationEventRepositoryTests.cs` | Encrypted payload, optimistic concurrency, DEK cleanup, visitor lock, append/load, and projection barrier tests. |
 | `backend-dotnet/tests/AiCs.Infrastructure.IntegrationTests/ConversationIntegrationTestHost.cs` | Register chat event types and start the real PostgreSQL/infrastructure services for conversation integration tests. |
 | `backend-dotnet/tests/AiCs.Api.ContractTests/ConversationControllerContractTests.cs` | Real PostgreSQL HTTP contracts, route aliases, auth, and 501 behavior. |
 | `backend-dotnet/tests/AiCs.Api.ContractTests/MessageControllerContractTests.cs` | Real PostgreSQL message, attachment metadata, read, close/reopen, and access-token contracts. |
@@ -278,7 +278,7 @@ Commit as `feat: add conversation aggregate and events`.
 
 - [ ] **Step 1: Add PostgreSQL tests for sequence allocation and key cleanup**
 
-Test independent monotonic conversation/message IDs; ensure IDs are positive; ensure a failed first append removes the newly created `aggregate_data_keys` row; ensure a successful first append retains a key under `aggregate_type='conversation'`; ensure the stream can be loaded and decrypted only with event ID, conversation ID, aggregate version, and event type as AAD; and ensure the original visitor token can be recovered from the protected creation event for resume without any plaintext projection column.
+Test independent monotonic conversation/message IDs; ensure IDs are positive; ensure a failed first append removes the newly created `aggregate_data_keys` row; ensure a successful first append retains a key under `aggregate_type='conversation'`; ensure the stream can be loaded and decrypted only with event ID, conversation ID, aggregate version, and event type as AAD; and ensure the original visitor token can be recovered from the protected creation event for resume without any plaintext projection column. Defer projection-barrier visibility assertions until the conversation projection is registered in Task 5.
 
 - [ ] **Step 2: Run the new integration tests**
 
@@ -317,6 +317,7 @@ Commit as `feat: persist encrypted conversation events`.
 - Create: `backend-dotnet/src/AiCs.Application/Conversations/ConversationContracts.cs`
 - Modify: `backend-dotnet/src/AiCs.Infrastructure/DependencyInjection.cs`
 - Create: `backend-dotnet/tests/AiCs.Infrastructure.IntegrationTests/ConversationProjectionTests.cs`
+- Modify: `backend-dotnet/tests/AiCs.Infrastructure.IntegrationTests/ConversationEventRepositoryTests.cs`
 
 **Interfaces:**
 - `ConversationProjectionApplier` implements `IRebuildableOrderedProjection`, is named `conversations`, and handles only valid positive `conversation:<id>` streams.
@@ -325,11 +326,15 @@ Commit as `feat: persist encrypted conversation events`.
 
 - [ ] **Step 1: Add failing projection and query tests**
 
-Append a mixed sequence of conversation-created, contact-updated, message-created, message-read, and close events. Assert conversation detail, ordered messages, last-message summary, per-conversation unread counts, list `total_unread`, `has_participated`, access-token hash validation, attachment metadata, stored location, and closed/reopened state. Assert visitor conversation listing defaults to `type=visitor`, `status=open`, `page=1`, `page_size=50`, caps page size at 100, search rejects empty `q` and defaults to visitor/open, and message listing is oldest-first with `include_ai_messages=false`. Rebuild the stream and assert identical projection rows and cursor version. Include a same-version `identity` stream and assert it remains unchanged.
+Append a mixed sequence of conversation-created, contact-updated, message-created, message-read, and close events. Assert conversation detail, ordered messages, last-message summary, per-conversation unread counts, list `total_unread`, `has_participated`, access-token hash validation, attachment metadata, stored location, and closed/reopened state. After appending, assert `WaitForProjectionAsync(streamId, aggregate.Version)` succeeds for the conversation stream and leaves the identity projection cursor unchanged. Assert visitor conversation listing defaults to `type=visitor`, `status=open`, `page=1`, `page_size=50`, caps page size at 100, search rejects empty `q` and defaults to visitor/open, and message listing is oldest-first with `include_ai_messages=false`. Rebuild the stream and assert identical projection rows and cursor version. Include a same-version `identity` stream and assert it remains unchanged.
 
 - [ ] **Step 2: Run the focused integration tests**
 
-Run: `dotnet test backend-dotnet\AiCs.slnx -c Release --filter FullyQualifiedName~ConversationProjectionTests`
+Run:
+
+`dotnet test backend-dotnet\AiCs.slnx -c Release --filter FullyQualifiedName~ConversationProjectionTests`
+
+`dotnet test backend-dotnet\AiCs.slnx -c Release --filter FullyQualifiedName~ConversationEventRepositoryTests`
 
 Expected: projection implementation is absent or the new assertions fail.
 
@@ -346,6 +351,8 @@ Implement detail, list, search, message ordering, message filtering, unread coun
 Register `ConversationProjectionApplier` as `IOrderedProjection` and `PostgreSqlConversationQueries` as `IConversationQueries`. Run:
 
 `dotnet test backend-dotnet\AiCs.slnx -c Release --filter FullyQualifiedName~ConversationProjectionTests`
+
+`dotnet test backend-dotnet\AiCs.slnx -c Release --filter FullyQualifiedName~ConversationEventRepositoryTests`
 
 Expected: projection rebuild, cross-stream isolation, and query tests pass.
 
