@@ -105,3 +105,11 @@ The worktree was clean on the current `dotnet` branch before Task 7. The initial
 - **Combined no-container verification:** `dotnet test backend-dotnet\tests\AiCs.Api.ContractTests\AiCs.Api.ContractTests.csproj -c Release --no-restore --filter "FullyQualifiedName~RequestJsonCompatibilityTests|FullyQualifiedName~AgentJsonDecodeErrorTests|FullyQualifiedName~RetrievalHealthContractTests|FullyQualifiedName~GoTimestampJsonConverterContractTests"` passed **41/41**.
 - **Release build:** `dotnet build backend-dotnet\AiCs.slnx -c Release --no-restore` succeeded with **0 warnings and 0 errors**.
 - No PostgreSQL integration tests were rerun; Docker-backed assertions remain unverified.
+
+## Latest closeout verification
+
+- Docker-backed API contracts now run successfully: `dotnet test backend-dotnet\AiCs.slnx -c Release --no-restore` passed **64/64 API contract tests**, **24/24 application tests**, and **15/15 domain tests**.
+- The full solution run reported **150 passed, 1 failed of 151**. The sole failure was the unchanged `PostgreSqlEventStoreTests.InitializesAnEmptyProjectionAndAppendsEventsWithOptimisticConcurrency` assertion expecting `users` to be empty after other integration tests had populated the shared PostgreSQL fixture. The same test passed **1/1** when run alone against a fresh fixture. The shared `PostgreSqlFixture` is collection-scoped and the integration tests do not reset its users table between cases; this pre-existing test-isolation issue is unrelated to Task 7 and was not changed.
+- Release build: `dotnet build backend-dotnet\AiCs.slnx -c Release --no-restore` succeeded with **0 warnings and 0 errors**.
+- Task 7 API startup/bootstrap changes are in the working tree and were covered by the passing API suite. The unrelated infrastructure failure prevents claiming the full solution suite is green.
+- Independent read-only review of the uncommitted Task 7 follow-ups found no significant issues. The changes remain uncommitted; branch closeout is held because the full solution test run is not green.

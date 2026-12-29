@@ -23,26 +23,40 @@ public sealed class PostgreSqlApiFixture : IAsyncLifetime
         .WithPassword("local-test-password")
         .Build();
     private string? _previousEncryptionKey;
+    private string? _previousPostgresConnectionString;
+    private string? _previousAdminUsername;
+    private string? _previousAdminPassword;
 
     public string ConnectionString => _container.GetConnectionString();
 
     public async Task InitializeAsync()
     {
         _previousEncryptionKey = Environment.GetEnvironmentVariable("ENCRYPTION_KEY");
+        _previousPostgresConnectionString = Environment.GetEnvironmentVariable("ConnectionStrings__Postgres");
+        _previousAdminUsername = Environment.GetEnvironmentVariable("ADMIN_USERNAME");
+        _previousAdminPassword = Environment.GetEnvironmentVariable("ADMIN_PASSWORD");
         Environment.SetEnvironmentVariable("ENCRYPTION_KEY", SyntheticEncryptionKey);
         await _container.StartAsync();
+        Environment.SetEnvironmentVariable("ConnectionStrings__Postgres", ConnectionString);
     }
 
     public ApiTestFactory CreateFactory(
         string adminUsername = "admin",
         string? adminPassword = "",
-        IRetrievalHealth? retrievalHealth = null) =>
-        new(ConnectionString, adminUsername, adminPassword, retrievalHealth);
+        IRetrievalHealth? retrievalHealth = null)
+    {
+        Environment.SetEnvironmentVariable("ADMIN_USERNAME", adminUsername);
+        Environment.SetEnvironmentVariable("ADMIN_PASSWORD", adminPassword);
+        return new ApiTestFactory(ConnectionString, adminUsername, adminPassword, retrievalHealth);
+    }
 
     public async Task DisposeAsync()
     {
         await _container.DisposeAsync();
         Environment.SetEnvironmentVariable("ENCRYPTION_KEY", _previousEncryptionKey);
+        Environment.SetEnvironmentVariable("ConnectionStrings__Postgres", _previousPostgresConnectionString);
+        Environment.SetEnvironmentVariable("ADMIN_USERNAME", _previousAdminUsername);
+        Environment.SetEnvironmentVariable("ADMIN_PASSWORD", _previousAdminPassword);
     }
 }
 

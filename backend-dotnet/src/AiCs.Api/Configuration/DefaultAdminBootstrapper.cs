@@ -1,4 +1,5 @@
 using AiCs.Application.Users;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace AiCs.Api.Configuration;
@@ -7,8 +8,13 @@ public sealed class DefaultAdminBootstrapper(
     BootstrapAdminOptions options,
     IUserQueries userQueries,
     UserCommandService userCommands,
-    ILogger<DefaultAdminBootstrapper> logger)
+    ILogger<DefaultAdminBootstrapper> logger) : IHostedService
 {
+    public Task StartAsync(CancellationToken cancellationToken) =>
+        InitializeAsync(cancellationToken);
+
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrEmpty(options.Password))

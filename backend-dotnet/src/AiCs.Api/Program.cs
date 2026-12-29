@@ -44,6 +44,7 @@ builder.Services.AddAuthorization();
 builder.Services.AddScoped<AdminAccessFilter>();
 builder.Services.AddSingleton(BootstrapAdminOptions.FromConfiguration(builder.Configuration));
 builder.Services.AddSingleton<DefaultAdminBootstrapper>();
+builder.Services.AddHostedService(provider => provider.GetRequiredService<DefaultAdminBootstrapper>());
 builder.Services.AddControllers(options =>
     {
         options.Conventions.Add(new RetrievalHealthControllerConvention(builder.Services));
@@ -73,8 +74,6 @@ if (identityBarrier.IsFailure)
     throw new InvalidOperationException(
         $"The identity projection did not catch up before serving requests: {identityBarrier.Error.Message}");
 }
-
-await app.Services.GetRequiredService<DefaultAdminBootstrapper>().InitializeAsync();
 
 app.UseAuthentication();
 app.UseAuthorization();
