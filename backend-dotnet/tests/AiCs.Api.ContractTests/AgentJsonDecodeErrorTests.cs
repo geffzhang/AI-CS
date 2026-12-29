@@ -18,6 +18,15 @@ public sealed class AgentJsonDecodeErrorTests
     [InlineData("{'username':'x'}", "invalid character '\\'' looking for beginning of object key string")]
     [InlineData("{\"username\":\"x\",bad:1}", "invalid character 'b' looking for beginning of object key string")]
     [InlineData(
+        "{\"username\":\"é\",bad:1}",
+        "invalid character 'b' looking for beginning of object key string")]
+    [InlineData(
+        "{\"username\":\"你好\",bad:1}",
+        "invalid character 'b' looking for beginning of object key string")]
+    [InlineData(
+        "{\"username\":\"😀\",bad:1}",
+        "invalid character 'b' looking for beginning of object key string")]
+    [InlineData(
         "{\"username\":1}",
         "json: cannot unmarshal number into Go struct field createAgentRequest.username of type string")]
     [InlineData("[]", "json: cannot unmarshal array into Go value of type controller.createAgentRequest")]

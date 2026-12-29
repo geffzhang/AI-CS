@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 
 namespace AiCs.Api.Controllers;
@@ -304,8 +305,28 @@ internal static class GoAgentJsonErrorMapper
             lineStart = newline + 1;
         }
 
-        var position = lineStart + (int)(exception.BytePositionInLine ?? 0);
-        return position < json.Length ? position : json.Length - 1;
+        var lineEnd = json.IndexOf('\n', lineStart);
+        if (lineEnd < 0)
+        {
+            lineEnd = json.Length;
+        }
+
+        var bytePosition = (int)(exception.BytePositionInLine ?? 0);
+        var characterIndex = lineStart;
+        var bytesRead = 0;
+        while (characterIndex < lineEnd && bytesRead < bytePosition)
+        {
+            var rune = Rune.GetRuneAt(json, characterIndex);
+            if (bytesRead + rune.Utf8SequenceLength > bytePosition)
+            {
+                break;
+            }
+
+            bytesRead += rune.Utf8SequenceLength;
+            characterIndex += rune.Utf16SequenceLength;
+        }
+
+        return characterIndex < json.Length ? characterIndex : json.Length - 1;
     }
 
     private static bool IsSupportedAgentField(string field) =>

@@ -79,3 +79,12 @@ The worktree was clean on the current `dotnet` branch before Task 7. The initial
 - **Compatibility verification:** `RequestJsonCompatibilityTests|AgentJsonDecodeErrorTests` passed **26/26**, covering single-decode behavior that ignores trailing bytes, malformed first values, and existing field/top-level type messages.
 - **Release build:** `dotnet build .\backend-dotnet\AiCs.slnx -c Release --no-restore` succeeded with **0 warnings and 0 errors**. `git diff --check` was clean.
 - No Docker-backed tests were repeated. Shared timestamp code and package lockfiles were not modified.
+
+## Resumed review finding: UTF-8 error offset
+
+- **Finding reproduced:** The mapper used `JsonException.BytePositionInLine` as a UTF-16 character index. Go reports the actual malformed object-key character `b` for `{"username":"é",bad:1}`, `{"username":"你好",bad:1}`, and `{"username":"😀",bad:1}`; the previous mapper incorrectly reported `a`, `1`, and `d`, respectively.
+- **TDD RED:** Added those three Go-derived cases before changing production code. The focused `AgentJsonDecodeErrorTests` run failed on all three and passed the other 13 cases.
+- **Fix/GREEN:** Convert the reported UTF-8 byte offset to a UTF-16 character position by walking Unicode `Rune`s on the reported line. `AgentJsonDecodeErrorTests` passed **16/16**.
+- **Compatibility verification:** `RequestJsonCompatibilityTests|AgentJsonDecodeErrorTests` passed **29/29**.
+- **Release build:** `dotnet build backend-dotnet\AiCs.slnx -c Release --no-restore` succeeded with **0 warnings and 0 errors**.
+- Docker-backed assertions remain unverified from the prior Testcontainers attempts; this mapping-only fix did not alter database behavior.
