@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][ValidateSet('Record', 'Verify')][string]$Mode,
     [string]$BaseUri,
     [string]$CorpusPath = (Join-Path $PSScriptRoot 'corpus'),
-    [string]$CompendiumPath = (Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'Compendium')
+    [string]$CompendiumPath = (Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'Compendium'),
+    [string[]]$Suite
 )
 
 $ErrorActionPreference = 'Stop'
@@ -360,7 +361,27 @@ $client = $null
 $fixture = $null
 try {
     $managed = -not $PSBoundParameters.ContainsKey('BaseUri')
+    $groups = @('auth', 'users', 'profile', 'health')
+    Assert ($Mode -ne 'Record' -or -not $PSBoundParameters.ContainsKey('Suite')) 'Record does not accept -Suite.'
     Assert ($Mode -ne 'Record' -or ($managed -and -not $PSBoundParameters.ContainsKey('CorpusPath'))) 'Record does not accept BaseUri or CorpusPath; it owns the pinned Go fixture and canonical corpus.'
+    $selectedGroups = $groups
+    if ($PSBoundParameters.ContainsKey('Suite')) {
+        $requestedGroups = [Collections.Generic.List[string]]::new()
+        $selectedSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($argument in $Suite) {
+            Assert ($null -ne $argument) "Unknown suite ''."
+            foreach ($name in $argument.Split([char[]]@(','), [StringSplitOptions]::None)) {
+                Assert ($name -cin $groups) "Unknown suite '$name'."
+                Assert ($selectedSet.Add($name)) "Duplicate suite '$name'."
+                $requestedGroups.Add($name)
+            }
+        }
+        Assert ($requestedGroups.Count -gt 0) "Unknown suite ''."
+        Assert (-not $selectedSet.Contains('users') -or $selectedSet.Contains('auth')) "Suite 'users' requires 'auth'."
+        Assert (-not $selectedSet.Contains('profile') -or
+            ($selectedSet.Contains('auth') -and $selectedSet.Contains('users'))) "Suite 'profile' requires 'auth' and 'users'."
+        $selectedGroups = @($groups | Where-Object { $selectedSet.Contains($_) })
+    }
     $origin = $null
     $inputs = @{ adminName = 'identity-fixture-admin'; adminPassword = $env:ADMIN_PASSWORD
         agentPassword = $env:IDENTITY_DIFF_AGENT_PASSWORD; newPassword = $env:IDENTITY_DIFF_NEW_PASSWORD
@@ -392,7 +413,6 @@ try {
         [Text.Encoding]::UTF8.GetByteCount($signingKey) -eq 32)) 'Inject a disposable ENCRYPTION_KEY.'
     $sensitive.Add($signingKey)
     $lock = Confirm-Reference
-    $groups = @('auth', 'users', 'profile', 'health')
     $required = @('GET /health', 'GET /health/metrics', 'POST /login', 'POST /logout',
         'GET /admin/users', 'GET /admin/users/@id', 'POST /admin/users', 'PUT /admin/users/@id',
         'DELETE /admin/users/@id', 'PUT /admin/users/@id/password', 'POST /admin/agents',
@@ -429,6 +449,15 @@ try {
         }
     }
     Assert ($routes.Count -eq $required.Length) "Scenario coverage incomplete ($($routes.Count)/$($required.Length) routes)."
+    $selectedScenarioCount = 0
+    $selectedRoutes = @{}
+    foreach ($group in $selectedGroups) {
+        $selectedScenarioCount += $scenarios[$group].Length
+        foreach ($scenario in $scenarios[$group]) {
+            $route = "$($scenario.method) $($scenario.path -creplace '@id:\w+|no-id', '@id')"
+            $selectedRoutes[$route] = $true
+        }
+    }
     if ($managed) {
         $start = [Diagnostics.ProcessStartInfo]::new('python')
         $start.UseShellExecute = $false
@@ -460,7 +489,7 @@ try {
     $now = [DateTimeOffset]::UtcNow
     foreach ($prefix in @('', '/api')) {
         $state = @{ ids = @{}; reverse = @{}; tokens = @{}; times = @{}; notBefore = @{}; writes = @{}; lastId = 0 }
-        foreach ($group in $groups) {
+        foreach ($group in $selectedGroups) {
             foreach ($scenario in $scenarios[$group]) {
                 $script:context = "$prefix/$($scenario.case) $($scenario.method) $prefix$($scenario.path)"
                 if ($managed) { Assert (-not $fixture.HasExited) 'Pinned fixture process ended.' }
@@ -479,10 +508,12 @@ try {
         }
     }
     foreach ($key in $expected.Keys) {
-        $name = if ($key -cmatch '^/(?:api/)?[a-z0-9-]+$') { $key } else { Safe-Value $key }
-        $issues.Add("Unexecuted expected case $name at $.case.")
+        if ($expected[$key].group -cin $selectedGroups) {
+            $name = if ($key -cmatch '^/(?:api/)?[a-z0-9-]+$') { $key } else { Safe-Value $key }
+            $issues.Add("Unexecuted expected case $name at $.case.")
+        }
     }
-    foreach ($group in $groups) {
+    foreach ($group in $selectedGroups) {
         $rows = $recorded[$group]
         $count = $scenarios[$group].Length
         Assert ($rows.Count -eq 2 * $count) "Unexecuted scenarios in $group."
@@ -514,7 +545,7 @@ try {
             [IO.File]::WriteAllLines((Join-Path (Resolve-Path $CorpusPath) "$group\go.expected.jsonl"), [string[]]$lines)
         }
     }
-    "$Mode`: $($cases.Count * 2) scenarios, $($routes.Count * 2) method/path combinations, zero differences."
+    "$Mode`: $($selectedScenarioCount * 2) scenarios, $($selectedRoutes.Count * 2) method/path combinations, zero differences."
 } catch {
     $message = if ($script:failure) { $script:failure } else {
         "Identity differential failed at runner line $($_.InvocationInfo.ScriptLineNumber) ($($_.Exception.GetType().Name); details redacted)."

@@ -56,6 +56,36 @@ def stub(response):
             worker.join(5)
 
 
+@contextlib.contextmanager
+def counting_stub(response):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def _reply(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.server.requests += 1
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(response)
+
+        do_GET = _reply
+        do_POST = _reply
+        do_PUT = _reply
+        do_DELETE = _reply
+
+        def log_message(self, *_):
+            pass
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
+        server.requests = 0
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield server, f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+            worker.join(5)
+
+
 def invoke(*args, encryption_key=None, timeout=30):
     env = dict(os.environ, IDENTITY_DIFF_DISPOSABLE="1",
                ENCRYPTION_KEY=encryption_key or secrets.token_hex(32))
@@ -80,6 +110,59 @@ class IdentityDiffTests(unittest.TestCase):
             result = invoke("-Mode", "Record", "-BaseUri", address)
             self.assertEqual(server.requests, 0)
         self.rejected(result, "Record does not accept")
+
+    def test_record_rejects_suite_before_fixture_start(self):
+        result = invoke("-Mode", "Record", "-Suite", "auth")
+        self.rejected(result, "Record does not accept -Suite.")
+
+    def test_verify_executes_only_selected_auth_scenarios_for_both_prefixes(self):
+        with counting_stub(b'{"error":"fixture"}') as (server, address):
+            result = invoke("-Mode", "Verify", "-BaseUri", address, "-Suite", "auth")
+        self.assertEqual(server.requests, 12)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("differences.", result.stderr)
+
+    def test_unknown_suite_is_rejected_before_any_request(self):
+        with counting_stub(b'{"error":"fixture"}') as (server, address):
+            result = invoke("-Mode", "Verify", "-BaseUri", address, "-Suite", "unknown")
+            self.assertEqual(server.requests, 0)
+        self.rejected(result, "Unknown suite 'unknown'.")
+
+    def test_duplicate_suite_is_rejected_before_any_request(self):
+        with counting_stub(b'{"error":"fixture"}') as (server, address):
+            result = invoke("-Mode", "Verify", "-BaseUri", address, "-Suite", "auth,auth")
+            self.assertEqual(server.requests, 0)
+        self.rejected(result, "Duplicate suite 'auth'.")
+
+    def test_suite_dependencies_are_rejected_before_any_request(self):
+        for suite, diagnostic in (
+            ("users", "Suite 'users' requires 'auth'."),
+            ("profile", "Suite 'profile' requires 'auth' and 'users'."),
+        ):
+            with self.subTest(suite=suite), counting_stub(b'{"error":"fixture"}') as (server, address):
+                result = invoke("-Mode", "Verify", "-BaseUri", address, "-Suite", suite)
+                self.assertEqual(server.requests, 0)
+            self.rejected(result, diagnostic)
+
+    def test_selected_suite_still_rejects_unselected_scenario_corruption(self):
+        with copied_corpus() as corpus, counting_stub(b'{"error":"fixture"}') as (server, address):
+            path = corpus / "health" / "scenarios.jsonl"
+            rows = path.read_text(encoding="utf-8").splitlines()
+            path.write_text("\n".join(rows[1:]) + "\n", encoding="utf-8")
+            result = invoke("-Mode", "Verify", "-CorpusPath", corpus,
+                            "-BaseUri", address, "-Suite", "auth")
+            self.assertEqual(server.requests, 0)
+        self.rejected(result, "Required scenario case set differs: health")
+
+    def test_selected_suite_still_rejects_unselected_expected_corruption(self):
+        with copied_corpus() as corpus, counting_stub(b'{"error":"fixture"}') as (server, address):
+            path = corpus / "health" / "go.expected.jsonl"
+            rows = path.read_text(encoding="utf-8").splitlines()
+            path.write_text("\n".join(rows[1:]) + "\n", encoding="utf-8")
+            result = invoke("-Mode", "Verify", "-CorpusPath", corpus,
+                            "-BaseUri", address, "-Suite", "auth")
+            self.assertEqual(server.requests, 0)
+        self.rejected(result, "Required expected case set differs: health")
 
     def test_cannot_remove_case_from_scenarios_and_both_expectations(self):
         with copied_corpus() as corpus, stub(b'{"error":"fixture"}') as (server, address):
