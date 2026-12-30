@@ -17,7 +17,7 @@ public sealed class OrderedProjectionTests(PostgreSqlFixture fixture)
     {
         var first = new ScopedProjection("first", "conversation:123");
         var second = new ScopedProjection("second", "conversation:456");
-        await using var services = await CreateServicesAsync(fixture.ConnectionString, null, first, second);
+        await using var services = await CreateServicesAsync(await fixture.CreateIsolatedDatabaseAsync(), null, first, second);
         var worker = services.GetRequiredService<OrderedProjectionWorker>();
         string[] unmatched = ["conversation:0", "conversation:-1", "conversation:abc", "identity-extra"];
         foreach (var id in unmatched.Append(first.StreamId).Append(second.StreamId))

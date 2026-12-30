@@ -15,6 +15,7 @@
 - Target .NET 10 and the existing Compendium PostgreSQL event-store packages; the event store remains the only business write source.
 - Keep one-site semantics and both root and `/api` route aliases; do not add tenant or organization behavior.
 - Conversation streams use `conversation:<positive-decimal-id>`; public conversation/message IDs come from PostgreSQL sequences, never stream versions.
+- Allocate each message ID before encryption, including initial messages. Persist it in `MessageCreatedPayload.MessageId` and reuse it during replay so read events still address the original messages.
 - Protect event payloads containing visitor details, contact data, access tokens, or message content with the existing AES-GCM protector and a DEK stored as aggregate type `conversation`; hash visitor tokens in projections.
 - Conversation payload AAD binds aggregate type, aggregate ID, event type, aggregate version, and event ID. Preserve the existing protector methods and their AAD encoding for identity events; add event-ID-aware overloads for conversation events. Encode event ID as canonical `Guid.ToString("N")` after the existing AAD fields.
 - Do not erase keys/history on close, add a deletion policy, or store plaintext access tokens or credentials in logs, tests, corpus, or expected output.

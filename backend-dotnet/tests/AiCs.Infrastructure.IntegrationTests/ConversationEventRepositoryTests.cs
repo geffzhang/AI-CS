@@ -254,7 +254,7 @@ public sealed class ConversationEventRepositoryTests(PostgreSqlFixture fixture)
         var id = await generator.NextConversationIdAsync(CancellationToken.None);
         Assert.True(id.IsSuccess, id.Error?.Message);
 
-        var protectedPayload = await ProtectMessageAsync(repository, id.Value, Guid.NewGuid(), "first");
+        var protectedPayload = await ProtectMessageAsync(repository, generator, id.Value, Guid.NewGuid(), "first");
 
         Assert.True(protectedPayload.IsFailure);
         Assert.Equal(0, await ReadConversationDataKeyCountAsync(host, id.Value));
@@ -308,8 +308,8 @@ public sealed class ConversationEventRepositoryTests(PostgreSqlFixture fixture)
 
         var firstUpdateId = Guid.NewGuid();
         var secondUpdateId = Guid.NewGuid();
-        var firstPayload = await ProtectMessageAsync(repository, id.Value, firstUpdateId, "first");
-        var secondPayload = await ProtectMessageAsync(repository, id.Value, secondUpdateId, "second");
+        var firstPayload = await ProtectMessageAsync(repository, generator, id.Value, firstUpdateId, "first");
+        var secondPayload = await ProtectMessageAsync(repository, generator, id.Value, secondUpdateId, "second");
         Assert.True(firstPayload.IsSuccess, firstPayload.Error?.Message);
         Assert.True(secondPayload.IsSuccess, secondPayload.Error?.Message);
 
@@ -335,6 +335,9 @@ public sealed class ConversationEventRepositoryTests(PostgreSqlFixture fixture)
 
         Assert.True(firstUpdate.IsSuccess, firstUpdate.Error?.Message);
         Assert.True(staleUpdate.IsFailure);
+        Assert.True((await repository.WaitForProjectionAsync(ConversationAggregate.StreamId(id.Value), 2, default)).IsSuccess);
+        var queries = host.Services.GetRequiredService<IConversationQueries>();
+        Assert.Equal("first", Assert.Single((await queries.MessagesAsync(id.Value)).Value).Content);
     }
 
     [Fact]
@@ -470,18 +473,20 @@ public sealed class ConversationEventRepositoryTests(PostgreSqlFixture fixture)
         return aggregate.Value;
     }
 
-    private static Task<Compendium.Core.Results.Result<ProtectedPayload>> ProtectMessageAsync(
+    private static async Task<Compendium.Core.Results.Result<ProtectedPayload>> ProtectMessageAsync(
         IConversationEventRepository repository,
+        IConversationIdGenerator generator,
         long conversationId,
         Guid eventId,
         string content) =>
-        repository.ProtectPayloadAsync(
+        await repository.ProtectPayloadAsync(
             conversationId,
             eventId,
             2,
             ConversationMessageCreatedEvent.EventName,
             JsonSerializer.SerializeToUtf8Bytes(
-                new MessageCreatedPayload(content, null, null, null, null, null),
+                new MessageCreatedPayload((await generator.NextMessageIdAsync(default)).Value,
+                    content, null, null, null, null, null),
                 JsonOptions),
             CancellationToken.None);
 

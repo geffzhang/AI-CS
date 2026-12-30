@@ -1,3 +1,4 @@
+using Npgsql;
 using Testcontainers.PostgreSql;
 
 namespace AiCs.Infrastructure.IntegrationTests;
@@ -13,6 +14,17 @@ public sealed class PostgreSqlFixture : IAsyncLifetime
     private string? _previousEncryptionKey;
 
     public string ConnectionString => _container.GetConnectionString();
+
+    public async Task<string> CreateIsolatedDatabaseAsync()
+    {
+        // The collection container owns these databases and removes them at teardown.
+        var database = $"test_{Guid.NewGuid():N}";
+        await using var admin = new NpgsqlConnection(ConnectionString);
+        await admin.OpenAsync();
+        await using var create = new NpgsqlCommand($"CREATE DATABASE {database}", admin);
+        await create.ExecuteNonQueryAsync();
+        return new NpgsqlConnectionStringBuilder(ConnectionString) { Database = database }.ConnectionString;
+    }
 
     public async Task InitializeAsync()
     {

@@ -27,6 +27,7 @@ public sealed record ConversationMetadataUpdatedPayload(
 public sealed record ConversationContactUpdatedPayload(string? Email, string? Phone, string? Notes);
 
 public sealed record MessageCreatedPayload(
+    long MessageId,
     string Content,
     string? FileUrl,
     string? FileType,

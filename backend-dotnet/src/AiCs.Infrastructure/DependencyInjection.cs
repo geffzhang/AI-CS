@@ -71,6 +71,8 @@ public static class DependencyInjection
         services.AddSingleton<IEventPayloadProtector, AesGcmEventPayloadProtector>();
 
         services.AddSingleton<IOrderedProjection, UserProjectionApplier>();
+        services.AddSingleton<IOrderedProjection, ConversationProjectionApplier>();
+        services.AddSingleton<IConversationQueries, PostgreSqlConversationQueries>();
         services.AddSingleton<IConversationEventRepository, ConversationEventRepository>();
         services.AddSingleton<IConversationIdGenerator, PostgreSqlConversationIdGenerator>();
         services.AddSingleton<IUserEventRepository, UserEventRepository>();

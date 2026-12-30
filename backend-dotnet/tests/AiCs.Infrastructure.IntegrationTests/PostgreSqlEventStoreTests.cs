@@ -14,11 +14,12 @@ public sealed class PostgreSqlEventStoreTests(PostgreSqlFixture fixture)
     [Fact]
     public async Task InitializesAnEmptyProjectionAndAppendsEventsWithOptimisticConcurrency()
     {
-        await using var services = CreateServices(fixture.ConnectionString);
+        var connectionString = await fixture.CreateIsolatedDatabaseAsync();
+        await using var services = CreateServices(connectionString);
         await services.GetRequiredService<DatabaseInitializer>().InitializeAsync();
         var eventStore = services.GetRequiredService<IEventStore>();
 
-        await using var dataSource = NpgsqlDataSource.Create(fixture.ConnectionString);
+        await using var dataSource = NpgsqlDataSource.Create(connectionString);
         await using var connection = await dataSource.OpenConnectionAsync();
         await using (var countCommand = new NpgsqlCommand("SELECT count(*) FROM users", connection))
         {
