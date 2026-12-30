@@ -9,6 +9,7 @@ import secrets
 import shutil
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 import unittest
@@ -23,15 +24,18 @@ def lines(path):
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
-def self_comparison_summary():
+def self_comparison_summary(suites=None):
     lock = json.loads((PORTING / "reference-lock.json").read_text(encoding="utf-8"))
     groups = [("identityCases", lock["identityCases"])]
     if "chatCases" in lock:
         groups.append(("chatCases", lock["chatCases"]))
-    cases = [case for _, group in groups for names in group.values() for case in names]
+    cases = [case for _, group in groups for name, names in group.items()
+             if suites is None or name in suites for case in names]
     routes = set()
     for _, group in groups:
         for name in group:
+            if suites is not None and name not in suites:
+                continue
             for scenario in lines(PORTING / "corpus" / name / "scenarios.jsonl"):
                 path = re.sub(r"@(?:id|conversation|message):[\w-]+|no-id", "@id", scenario["path"])
                 routes.add((scenario["method"], path))
@@ -404,6 +408,44 @@ class IdentityDiffTests(unittest.TestCase):
             previous = replacement
         final = next(row for row in rows if row["case"] == "login-old-password")
         self.assertEqual(final["body"]["password"], previous)
+
+
+@unittest.skipUnless(os.environ.get("AICS_CHAT_DIFFERENTIAL") == "1",
+                     "requires Docker and the built differential host")
+class ChatDifferentialHostTests(unittest.TestCase):
+    host = (ROOT / "backend-dotnet" / "tests" / "AiCs.Api.DifferentialTestHost"
+            / "bin" / "Release" / "net10.0" / "AiCs.Api.DifferentialTestHost.dll")
+
+    def test_chat_self_compare(self):
+        self.assertTrue(self.host.is_file(), "Build the differential host before this test.")
+        result = subprocess.run(["dotnet", str(self.host), "--chat"], cwd=ROOT,
+                                capture_output=True, encoding="utf-8", errors="replace", timeout=300)
+        self.assertFalse(re.search(r"[a-fA-F0-9]{64}|Password=|Visitor opened the page",
+                                   result.stdout + result.stderr), "Host leaked fixture data")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        suites = {"auth", "users", "profile", "conversations", "messages"}
+        self.assertIn(self_comparison_summary(suites), result.stdout)
+
+    def test_failed_chat_run_redacts_child_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = Path(directory) / "porting" / RUNNER.name
+            runner.parent.mkdir()
+            token = secrets.token_hex(32)
+            runner.write_text(
+                "Write-Output $env:ADMIN_PASSWORD\n"
+                "Write-Output $env:ENCRYPTION_KEY\n"
+                "Write-Output 'Host=fixture;Password=secret; visitor-marker message-marker'\n"
+                f"[Console]::Error.WriteLine('{token}')\n"
+                "exit 1\n", encoding="utf-8")
+            result = subprocess.run(["dotnet", str(self.host), "--chat"], cwd=directory,
+                                    capture_output=True, encoding="utf-8", errors="replace", timeout=300)
+            output = result.stdout + result.stderr
+            self.assertFalse(any(value in output for value in
+                                 (token, "Host=fixture", "visitor-marker", "message-marker"))
+                             or re.search(r"[a-fA-F0-9]{36,}", output),
+                             "Failure diagnostics leaked fixture credentials")
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("replay failed", result.stderr)
 
 
 @unittest.skipUnless(os.environ.get("AICS_HEALTH_HOST_INTEGRATION") == "1",

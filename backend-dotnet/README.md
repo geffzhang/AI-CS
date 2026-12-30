@@ -119,6 +119,16 @@ pwsh -NoProfile -File .\porting\Invoke-IdentityDiff.ps1 `
 
 `GET /health` and `GET /health/metrics` have the same root and `/api` route pairs when `IRetrievalHealth` is registered. The production API does not currently register a retrieval-health implementation, so it does not map those business-health routes. The differential test host below registers a deterministic fake; its results do not represent production retrieval readiness.
 
+## Production chat differential replay
+
+From the repository root after a Release build, with Docker running and the reference timezone set to UTC+08:00:
+
+```powershell
+dotnet .\backend-dotnet\tests\AiCs.Api.DifferentialTestHost\bin\Release\net10.0\AiCs.Api.DifferentialTestHost.dll --chat
+```
+
+This starts a fresh PostgreSQL 17.4 container and the built production API on a dynamic loopback port. One Verify run covers `auth,users,profile,conversations,messages` under both prefixes. `profile` cleans up users between passes. The host generates disposable credentials, suppresses child logs and tears down the fixture on exit. Set `AICS_CHAT_DIFFERENTIAL=1` to include this replay and the failure-redaction check in the Python suite.
+
 ## Controlled health differential host
 
 The test-only Kestrel executable listens only on `http://127.0.0.1:18082`. It does not connect to PostgreSQL or real AI/vector services:

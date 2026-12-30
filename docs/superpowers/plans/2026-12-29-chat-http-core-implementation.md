@@ -480,7 +480,7 @@ Commit as `feat: expose human conversation and message APIs`.
 
 **Interfaces:**
 - Preserve the existing health-host behavior on port 18082.
-- Add an explicit `--chat` host mode that starts a fresh PostgreSQL 17.4 Testcontainer, generates ephemeral signing/encryption/admin credentials, launches the production `AiCs.Api` process on a loopback port with that database, waits for health/readiness, and invokes `Invoke-IdentityDiff.ps1 -Mode Verify -BaseUri <loopback> -Suite auth,users,conversations,messages` once so both chat groups run against the same fresh fixture.
+- Add an explicit `--chat` host mode that starts a fresh PostgreSQL 17.4 Testcontainer, generates ephemeral signing/encryption/admin credentials, launches the production `AiCs.Api` process on a loopback port with that database, waits for health/readiness, and invokes `Invoke-IdentityDiff.ps1 -Mode Verify -BaseUri <loopback> -Suite auth,users,profile,conversations,messages` once so both chat groups run against the same fresh fixture. Keep `profile` for the required `users` cleanup between prefixes.
 - The child API and runner receive credentials only through process environment; host output includes neither connection strings, tokens, passwords, encryption keys, nor visitor/message contents.
 
 - [ ] **Step 1: Add a failing end-to-end differential test**
