@@ -9,6 +9,7 @@ using Compendium.Core.Results;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using System.Reflection;
+using System.Security.Cryptography;
 
 namespace AiCs.Infrastructure.IntegrationTests;
 
@@ -18,16 +19,19 @@ internal sealed class ConversationIntegrationTestHost : IAsyncDisposable
     private readonly IHost _host;
     private readonly ConversationBarrierProjection _barrierProjection;
     private readonly GatedAggregateDataKeyStore? _dataKeyStoreGate;
+    private readonly FirstProtectFailureEventPayloadProtector? _payloadProtectorGate;
     private bool _stopped;
 
     private ConversationIntegrationTestHost(
         IHost host,
         ConversationBarrierProjection barrierProjection,
-        GatedAggregateDataKeyStore? dataKeyStoreGate)
+        GatedAggregateDataKeyStore? dataKeyStoreGate,
+        FirstProtectFailureEventPayloadProtector? payloadProtectorGate)
     {
         _host = host;
         _barrierProjection = barrierProjection;
         _dataKeyStoreGate = dataKeyStoreGate;
+        _payloadProtectorGate = payloadProtectorGate;
     }
 
     public IServiceProvider Services => _host.Services;
@@ -39,6 +43,10 @@ internal sealed class ConversationIntegrationTestHost : IAsyncDisposable
     public Task ConversationDataKeyReadPaused =>
         _dataKeyStoreGate?.ConversationDataKeyReadPaused
         ?? throw new InvalidOperationException("The conversation key read gate is not enabled.");
+
+    public Task FirstPayloadProtectionPaused =>
+        _payloadProtectorGate?.FirstPayloadProtectionPaused
+        ?? throw new InvalidOperationException("The payload protector gate is not enabled.");
 
     public void AllowConversationForProjection(long conversationId)
     {
@@ -65,10 +73,16 @@ internal sealed class ConversationIntegrationTestHost : IAsyncDisposable
             ?? throw new InvalidOperationException("The conversation key deletion gate is not enabled."))
         .ReleaseConversationDataKeyRead();
 
+    public void ReleaseFirstPayloadProtection() =>
+        (_payloadProtectorGate
+            ?? throw new InvalidOperationException("The payload protector gate is not enabled."))
+        .ReleaseFirstPayloadProtection();
+
     public static async Task<ConversationIntegrationTestHost> StartAsync(
         string connectionString,
         bool failFirstAppend = false,
         bool pauseConversationKeyDeletion = false,
+        bool failFirstProtect = false,
         CancellationToken cancellationToken = default)
     {
         var previousKey = Environment.GetEnvironmentVariable("ENCRYPTION_KEY");
@@ -100,9 +114,17 @@ internal sealed class ConversationIntegrationTestHost : IAsyncDisposable
                 DecorateDataKeyStoreWithDeletionGate(builder.Services);
             }
 
+            if (failFirstProtect)
+            {
+                DecoratePayloadProtectorWithFirstCallFailure(builder.Services);
+            }
+
             var host = builder.Build();
             var dataKeyStoreGate = pauseConversationKeyDeletion
                 ? (GatedAggregateDataKeyStore)host.Services.GetRequiredService<IAggregateDataKeyStore>()
+                : null;
+            var payloadProtectorGate = failFirstProtect
+                ? (FirstProtectFailureEventPayloadProtector)host.Services.GetRequiredService<IEventPayloadProtector>()
                 : null;
             await host.Services.GetRequiredService<DatabaseInitializer>()
                 .InitializeAsync(cancellationToken);
@@ -110,7 +132,11 @@ internal sealed class ConversationIntegrationTestHost : IAsyncDisposable
             await host.Services.GetRequiredService<OrderedProjectionWorker>()
                 .RecoverAllStreamsAsync(cancellationToken);
             await host.StartAsync(cancellationToken);
-            return new ConversationIntegrationTestHost(host, barrierProjection, dataKeyStoreGate);
+            return new ConversationIntegrationTestHost(
+                host,
+                barrierProjection,
+                dataKeyStoreGate,
+                payloadProtectorGate);
         }
         finally
         {
@@ -147,6 +173,17 @@ internal sealed class ConversationIntegrationTestHost : IAsyncDisposable
         services.Add(new ServiceDescriptor(
             typeof(IAggregateDataKeyStore),
             provider => new GatedAggregateDataKeyStore(CreateDataKeyStore(provider, descriptor)),
+            descriptor.Lifetime));
+    }
+
+    private static void DecoratePayloadProtectorWithFirstCallFailure(IServiceCollection services)
+    {
+        var descriptor = services.Last(item => item.ServiceType == typeof(IEventPayloadProtector));
+        services.Remove(descriptor);
+        services.Add(new ServiceDescriptor(
+            typeof(IEventPayloadProtector),
+            provider => new FirstProtectFailureEventPayloadProtector(
+                CreatePayloadProtector(provider, descriptor)),
             descriptor.Lifetime));
     }
 
@@ -192,6 +229,107 @@ internal sealed class ConversationIntegrationTestHost : IAsyncDisposable
         }
 
         throw new InvalidOperationException("The data key store service descriptor has no implementation.");
+    }
+
+    private static IEventPayloadProtector CreatePayloadProtector(
+        IServiceProvider provider,
+        ServiceDescriptor descriptor)
+    {
+        if (descriptor.ImplementationInstance is not null)
+        {
+            return (IEventPayloadProtector)descriptor.ImplementationInstance;
+        }
+
+        if (descriptor.ImplementationFactory is not null)
+        {
+            return (IEventPayloadProtector)descriptor.ImplementationFactory(provider);
+        }
+
+        if (descriptor.ImplementationType is not null)
+        {
+            return (IEventPayloadProtector)ActivatorUtilities.CreateInstance(
+                provider,
+                descriptor.ImplementationType);
+        }
+
+        throw new InvalidOperationException("The payload protector service descriptor has no implementation.");
+    }
+
+    private sealed class FirstProtectFailureEventPayloadProtector(IEventPayloadProtector inner)
+        : IEventPayloadProtector, IDisposable
+    {
+        private readonly TaskCompletionSource _firstPayloadProtectionPaused =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly ManualResetEventSlim _releaseFirstPayloadProtection = new();
+        private int _protectCallCount;
+
+        public Task FirstPayloadProtectionPaused => _firstPayloadProtectionPaused.Task;
+
+        public ProtectedPayload Protect(
+            string aggregateType,
+            string aggregateId,
+            string eventType,
+            long aggregateVersion,
+            ReadOnlySpan<byte> plaintext,
+            ReadOnlySpan<byte> dataKey) =>
+            inner.Protect(aggregateType, aggregateId, eventType, aggregateVersion, plaintext, dataKey);
+
+        public ProtectedPayload Protect(
+            string aggregateType,
+            string aggregateId,
+            string eventType,
+            long aggregateVersion,
+            Guid eventId,
+            ReadOnlySpan<byte> plaintext,
+            ReadOnlySpan<byte> dataKey)
+        {
+            if (Interlocked.Increment(ref _protectCallCount) == 1)
+            {
+                _firstPayloadProtectionPaused.TrySetResult();
+                if (!_releaseFirstPayloadProtection.Wait(TimeSpan.FromSeconds(30)))
+                {
+                    throw new TimeoutException("The test did not release the first payload protection gate.");
+                }
+
+                throw new CryptographicException("The test injected a first-call payload protection failure.");
+            }
+
+            return inner.Protect(
+                aggregateType,
+                aggregateId,
+                eventType,
+                aggregateVersion,
+                eventId,
+                plaintext,
+                dataKey);
+        }
+
+        public Compendium.Core.Results.Result<byte[]> Unprotect(
+            string aggregateType,
+            string aggregateId,
+            string eventType,
+            long aggregateVersion,
+            ProtectedPayload payload,
+            ReadOnlySpan<byte> dataKey) =>
+            inner.Unprotect(aggregateType, aggregateId, eventType, aggregateVersion, payload, dataKey);
+
+        public Compendium.Core.Results.Result<byte[]> Unprotect(
+            string aggregateType,
+            string aggregateId,
+            string eventType,
+            long aggregateVersion,
+            Guid eventId,
+            ProtectedPayload payload,
+            ReadOnlySpan<byte> dataKey) =>
+            inner.Unprotect(aggregateType, aggregateId, eventType, aggregateVersion, eventId, payload, dataKey);
+
+        public void ReleaseFirstPayloadProtection() => _releaseFirstPayloadProtection.Set();
+
+        public void Dispose()
+        {
+            _releaseFirstPayloadProtection.Set();
+            _releaseFirstPayloadProtection.Dispose();
+        }
     }
 
     private sealed class GatedAggregateDataKeyStore(IAggregateDataKeyStore inner) : IAggregateDataKeyStore

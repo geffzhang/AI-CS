@@ -166,6 +166,86 @@ public sealed class ConversationEventRepositoryTests(PostgreSqlFixture fixture)
     }
 
     [Fact]
+    public async Task FailedPayloadProtectionCannotDeleteKeyUsedByACommittedConversation()
+    {
+        await using var host = await ConversationIntegrationTestHost.StartAsync(
+            fixture.ConnectionString,
+            failFirstProtect: true);
+        var generator = host.Services.GetRequiredService<IConversationIdGenerator>();
+        var repository = host.Services.GetRequiredService<IConversationEventRepository>();
+        var id = await generator.NextConversationIdAsync(CancellationToken.None);
+        Assert.True(id.IsSuccess, id.Error?.Message);
+        host.AllowConversationForProjection(id.Value);
+
+        var eventId = Guid.NewGuid();
+        var firstPlaintext = JsonSerializer.SerializeToUtf8Bytes(
+            new ConversationCreatedPayload(7, "synthetic-first-token", null, null, null, null, null, null, null, null),
+            JsonOptions);
+        var firstProtectionTask = Task.Run(() => repository.ProtectPayloadAsync(
+            id.Value,
+            eventId,
+            1,
+            ConversationCreatedEvent.EventName,
+            firstPlaintext,
+            CancellationToken.None));
+
+        try
+        {
+            using var coordinationTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            await host.FirstPayloadProtectionPaused.WaitAsync(coordinationTimeout.Token);
+            Assert.Equal(1, await ReadConversationDataKeyCountAsync(host, id.Value));
+
+            var secondPayload = await repository.ProtectPayloadAsync(
+                id.Value,
+                eventId,
+                1,
+                ConversationCreatedEvent.EventName,
+                JsonSerializer.SerializeToUtf8Bytes(
+                    new ConversationCreatedPayload(
+                        7,
+                        "synthetic-competing-token",
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null),
+                    JsonOptions),
+                CancellationToken.None);
+            Assert.True(secondPayload.IsSuccess, secondPayload.Error?.Message);
+
+            var aggregate = ConversationAggregate.Create(
+                id.Value,
+                null,
+                Now,
+                eventId,
+                secondPayload.Value);
+            Assert.True(aggregate.IsSuccess, aggregate.Error?.Message);
+
+            var append = await repository.AppendAsync(aggregate.Value, 0, coordinationTimeout.Token);
+            Assert.True(append.IsSuccess, append.Error?.Message);
+
+            host.ReleaseFirstPayloadProtection();
+            var firstProtection = await firstProtectionTask.WaitAsync(coordinationTimeout.Token);
+            Assert.True(firstProtection.IsFailure);
+            Assert.Equal(1, await ReadConversationDataKeyCountAsync(host, id.Value));
+
+            var loaded = await repository.LoadAsync(id.Value, coordinationTimeout.Token);
+            Assert.True(loaded.IsSuccess, loaded.Error?.Message);
+            var token = await repository.ReadVisitorAccessTokenAsync(id.Value, coordinationTimeout.Token);
+            Assert.True(token.IsSuccess, token.Error?.Message);
+            Assert.Equal("synthetic-competing-token", token.Value);
+        }
+        finally
+        {
+            host.ReleaseFirstPayloadProtection();
+            await firstProtectionTask;
+        }
+    }
+
+    [Fact]
     public async Task ProtectingNonCreationPayloadDoesNotCreateAnOrphanConversationKey()
     {
         await using var host = await ConversationIntegrationTestHost.StartAsync(fixture.ConnectionString);

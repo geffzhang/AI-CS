@@ -341,7 +341,8 @@ public sealed class ConversationEventRepository(
         {
             if (keyResult.Value.Created)
             {
-                var cleanup = await CleanupUncommittedDataKeyAsync(
+                var cleanup = await CleanupCreatedDataKeyIfStreamEmptyAsync(
+                        conversationId,
                         aggregateId,
                         CancellationToken.None)
                     .ConfigureAwait(false);
@@ -527,6 +528,86 @@ public sealed class ConversationEventRepository(
             : Result.Failure(appendError);
     }
 
+    private async Task<Result> CleanupCreatedDataKeyIfStreamEmptyAsync(
+        long conversationId,
+        string aggregateId,
+        CancellationToken cancellationToken)
+    {
+        NpgsqlConnection lockConnection;
+        try
+        {
+            lockConnection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return DataKeyCleanupFailure();
+        }
+
+        await using (lockConnection)
+        {
+            var streamId = ConversationAggregate.StreamId(conversationId);
+            var lockAcquired = false;
+            var cleanup = DataKeyCleanupFailure();
+            try
+            {
+                try
+                {
+                    await AcquireConversationAppendLockAsync(
+                            lockConnection,
+                            streamId,
+                            cancellationToken)
+                        .ConfigureAwait(false);
+                    lockAcquired = true;
+
+                    var version = await eventStore.GetVersionAsync(streamId, cancellationToken)
+                        .ConfigureAwait(false);
+                    if (version.IsFailure)
+                    {
+                        cleanup = Result.Failure(version.Error);
+                    }
+                    else if (version.Value != 0)
+                    {
+                        cleanup = Result.Success();
+                    }
+                    else
+                    {
+                        cleanup = await CleanupUncommittedDataKeyAsync(aggregateId, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception)
+                {
+                    cleanup = DataKeyCleanupFailure();
+                }
+            }
+            finally
+            {
+                if (lockAcquired)
+                {
+                    try
+                    {
+                        await ReleaseConversationAppendLockAsync(lockConnection, streamId)
+                            .ConfigureAwait(false);
+                    }
+                    catch (Exception)
+                    {
+                        cleanup = DataKeyCleanupFailure();
+                    }
+                }
+            }
+
+            return cleanup;
+        }
+    }
+
     private async Task<Result> CleanupUncommittedDataKeyAsync(
         string aggregateId,
         CancellationToken cancellationToken)
@@ -558,11 +639,14 @@ public sealed class ConversationEventRepository(
         }
         catch (Exception)
         {
-            return Result.Failure(Error.Failure(
-                "conversation.data_key.cleanup_failed",
-                "The uncommitted conversation data key could not be removed."));
+            return DataKeyCleanupFailure();
         }
     }
+
+    private static Result DataKeyCleanupFailure() =>
+        Result.Failure(Error.Failure(
+            "conversation.data_key.cleanup_failed",
+            "The uncommitted conversation data key could not be removed."));
 
     private static bool ValidatePendingEvents(
         ConversationAggregate aggregate,
