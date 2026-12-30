@@ -1,0 +1,343 @@
+using AiCs.Domain.Conversations;
+using AiCs.Domain.Conversations.Events;
+using AiCs.Domain.Users.Events;
+using Compendium.Core.Results;
+using System.Security.Cryptography;
+using System.Text.Json;
+
+namespace AiCs.Application.Conversations;
+
+public sealed class ConversationCommandService(
+    TimeProvider clock,
+    IConversationIdGenerator ids,
+    IConversationEventRepository repository,
+    IConversationQueries queries,
+    IVisitorConversationLock visitorLock)
+{
+    private static Error Forbidden => Error.Failure("conversation.forbidden", "无权限访问该会话");
+
+    public async Task<Result<InitializedConversation>> InitializeAsync(
+        InitializeConversationRequest request, VisitorMetadata metadata, CancellationToken cancellationToken)
+    {
+        var validation = request.Validate();
+        if (validation.IsFailure)
+        {
+            return Result.Failure<InitializedConversation>(validation.Error);
+        }
+
+        await using var lease = await visitorLock.AcquireAsync(request.VisitorId, cancellationToken);
+        var open = await queries.FindOpenAsync(request.VisitorId, cancellationToken);
+        if (open.IsFailure)
+        {
+            return Result.Failure<InitializedConversation>(open.Error);
+        }
+
+        if (open.Value is { } existing)
+        {
+            return await ResumeAsync(existing, metadata, cancellationToken);
+        }
+
+        var next = await ids.NextConversationIdAsync(cancellationToken);
+        if (next.IsFailure)
+        {
+            return Result.Failure<InitializedConversation>(next.Error);
+        }
+
+        var id = next.Value;
+        var initial = new List<MessageCreatedPayload>();
+        foreach (var text in metadata.InitialMessages())
+        {
+            var mid = await ids.NextMessageIdAsync(cancellationToken);
+            if (mid.IsFailure)
+            {
+                return Result.Failure<InitializedConversation>(mid.Error);
+            }
+
+            initial.Add(new(mid.Value, text, null, null, null, null, null));
+        }
+
+        var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+        var created = Guid.NewGuid();
+        var payload = await ProtectAsync(id, created, 1, ConversationCreatedEvent.EventName,
+            new ConversationCreatedPayload(request.VisitorId, token, metadata.Website, metadata.Referrer,
+                metadata.Browser, metadata.Os, metadata.Language, metadata.IpAddress, metadata.Location, null),
+            cancellationToken);
+        if (payload.IsFailure)
+        {
+            return Result.Failure<InitializedConversation>(payload.Error);
+        }
+
+        var messages = new List<ConversationInitialMessage>();
+        foreach (var body in initial)
+        {
+            var eid = Guid.NewGuid();
+            var protectedMessage = await ProtectAsync(id, eid, messages.Count + 2L,
+                ConversationMessageCreatedEvent.EventName, body, cancellationToken);
+            if (protectedMessage.IsFailure)
+            {
+                return Result.Failure<InitializedConversation>(protectedMessage.Error);
+            }
+
+            messages.Add(new(eid, ConversationAggregate.SystemMessageType, protectedMessage.Value));
+        }
+
+        var aggregate = ConversationAggregate.Create(id, request.ChatMode, clock.GetUtcNow(), created, payload.Value, messages);
+        if (aggregate.IsFailure)
+        {
+            return Result.Failure<InitializedConversation>(aggregate.Error);
+        }
+
+        var append = await repository.AppendAsync(aggregate.Value, 0, cancellationToken);
+        return append.IsFailure
+            ? Result.Failure<InitializedConversation>(append.Error)
+            : Result.Success(new InitializedConversation(id, aggregate.Value.State.Status, token));
+    }
+
+    private async Task<Result<InitializedConversation>> ResumeAsync(
+        ConversationDetail current, VisitorMetadata metadata, CancellationToken cancellationToken)
+    {
+        var loaded = await repository.LoadAsync(current.Id, cancellationToken);
+        if (loaded.IsFailure)
+        {
+            return Result.Failure<InitializedConversation>(loaded.Error);
+        }
+
+        var aggregate = loaded.Value;
+        if (aggregate.State.Status != ConversationAggregate.OpenStatus)
+        {
+            return Result.Failure<InitializedConversation>(Error.Failure("conversation.closed", "会话已关闭"));
+        }
+
+        var token = await repository.ReadVisitorAccessTokenAsync(current.Id, cancellationToken);
+        if (token.IsFailure)
+        {
+            return Result.Failure<InitializedConversation>(token.Error);
+        }
+
+        var fields = new List<ConversationMetadataField> { ConversationMetadataField.LastSeenAt };
+        string? Fill(ConversationMetadataField field, string existing, string? value)
+        {
+            if (existing.Length != 0 || string.IsNullOrEmpty(value))
+            {
+                return null;
+            }
+
+            fields.Add(field);
+            return value;
+        }
+
+        var body = new ConversationMetadataUpdatedPayload(
+            Fill(ConversationMetadataField.Website, current.Website, metadata.Website),
+            Fill(ConversationMetadataField.Referrer, current.Referrer, metadata.Referrer),
+            Fill(ConversationMetadataField.Browser, current.Browser, metadata.Browser),
+            Fill(ConversationMetadataField.OperatingSystem, current.Os, metadata.Os),
+            Fill(ConversationMetadataField.Language, current.Language, metadata.Language),
+            Fill(ConversationMetadataField.IpAddress, current.IpAddress, metadata.IpAddress),
+            Fill(ConversationMetadataField.Location, current.Location, metadata.Location));
+        var version = aggregate.AggregateVersion;
+        var eid = Guid.NewGuid();
+        var payload = await ProtectAsync(current.Id, eid, version + 1,
+            ConversationMetadataUpdatedEvent.EventName, body, cancellationToken);
+        if (payload.IsFailure)
+        {
+            return Result.Failure<InitializedConversation>(payload.Error);
+        }
+
+        var change = aggregate.UpdateMetadata(fields, eid, payload.Value, clock.GetUtcNow());
+        if (change.IsFailure)
+        {
+            return Result.Failure<InitializedConversation>(change.Error);
+        }
+
+        var append = await repository.AppendAsync(aggregate, version, cancellationToken);
+        return append.IsFailure
+            ? Result.Failure<InitializedConversation>(append.Error)
+            : Result.Success(new InitializedConversation(current.Id, aggregate.State.Status, token.Value));
+    }
+
+    public async Task<Result<ConversationDetail>> UpdateContactAsync(long id, string? email, string? phone,
+        string? notes, ConversationActor actor, CancellationToken cancellationToken)
+    {
+        if (!actor.CanAccess(id))
+        {
+            return Result.Failure<ConversationDetail>(Forbidden);
+        }
+
+        var fields = new List<ConversationContactField>();
+        if (email is not null) fields.Add(ConversationContactField.Email);
+        if (phone is not null) fields.Add(ConversationContactField.Phone);
+        if (notes is not null) fields.Add(ConversationContactField.Notes);
+        if (fields.Count == 0)
+        {
+            return Result.Failure<ConversationDetail>(Error.Validation("conversation.contact.empty", "至少提供一个需要更新的字段"));
+        }
+
+        var loaded = await repository.LoadAsync(id, cancellationToken);
+        if (loaded.IsFailure)
+        {
+            return Result.Failure<ConversationDetail>(loaded.Error);
+        }
+
+        var version = loaded.Value.AggregateVersion;
+        var eid = Guid.NewGuid();
+        var payload = await ProtectAsync(id, eid, version + 1, ConversationContactUpdatedEvent.EventName,
+            new ConversationContactUpdatedPayload(email?.Trim(), phone?.Trim(), notes?.Trim()), cancellationToken);
+        if (payload.IsFailure)
+        {
+            return Result.Failure<ConversationDetail>(payload.Error);
+        }
+
+        var change = loaded.Value.UpdateContact(fields, eid, payload.Value, clock.GetUtcNow());
+        if (change.IsFailure)
+        {
+            return Result.Failure<ConversationDetail>(change.Error);
+        }
+
+        var append = await repository.AppendAsync(loaded.Value, version, cancellationToken);
+        return append.IsFailure
+            ? Result.Failure<ConversationDetail>(append.Error)
+            : await queries.DetailAsync(id, cancellationToken);
+    }
+
+    public async Task<Result> CloseAsync(long id, long agentId, CancellationToken cancellationToken)
+    {
+        if (agentId <= 0)
+        {
+            return Result.Failure(Forbidden);
+        }
+
+        var loaded = await repository.LoadAsync(id, cancellationToken);
+        if (loaded.IsFailure)
+        {
+            return Result.Failure(loaded.Error);
+        }
+
+        var version = loaded.Value.AggregateVersion;
+        var close = loaded.Value.Close(clock.GetUtcNow());
+        if (close.IsFailure)
+        {
+            return Result.Failure(close.Error);
+        }
+
+        return close.Value.Count == 0 ? Result.Success()
+            : await repository.AppendAsync(loaded.Value, version, cancellationToken);
+    }
+
+    public async Task<Result<MessageView>> CreateMessageAsync(CreateMessageRequest request, ConversationActor actor,
+        string? visitorToken, CancellationToken cancellationToken)
+    {
+        var id = request.ConversationId;
+        if (!actor.CanAccess(id) || request.SenderIsAgent && !actor.IsAgent)
+        {
+            return Result.Failure<MessageView>(Forbidden);
+        }
+
+        if (!actor.IsAgent)
+        {
+            var valid = await queries.ValidateTokenAsync(id, visitorToken ?? "", cancellationToken);
+            if (valid.IsFailure || !valid.Value)
+            {
+                return Result.Failure<MessageView>(valid.IsFailure ? valid.Error : Forbidden);
+            }
+        }
+
+        if (string.IsNullOrEmpty(request.Content) && request.FileUrl is null)
+        {
+            return Result.Failure<MessageView>(Error.Validation("message.empty", "消息内容或文件不能同时为空"));
+        }
+
+        var loaded = await repository.LoadAsync(id, cancellationToken);
+        if (loaded.IsFailure)
+        {
+            return Result.Failure<MessageView>(loaded.Error);
+        }
+
+        var mid = await ids.NextMessageIdAsync(cancellationToken);
+        if (mid.IsFailure)
+        {
+            return Result.Failure<MessageView>(mid.Error);
+        }
+
+        var version = loaded.Value.AggregateVersion;
+        var eid = Guid.NewGuid();
+        var payload = await ProtectAsync(id, eid, version + 1, ConversationMessageCreatedEvent.EventName,
+            new MessageCreatedPayload(mid.Value, request.Content, request.FileUrl, request.FileType,
+                request.FileName, request.FileSize, request.MimeType), cancellationToken);
+        if (payload.IsFailure)
+        {
+            return Result.Failure<MessageView>(payload.Error);
+        }
+
+        var change = loaded.Value.CreateMessage(request.SenderIsAgent ? actor.AgentId : 0,
+            request.SenderIsAgent, ConversationAggregate.UserMessageType, eid, payload.Value, clock.GetUtcNow());
+        if (change.IsFailure)
+        {
+            return Result.Failure<MessageView>(change.Error);
+        }
+
+        var append = await repository.AppendAsync(loaded.Value, version, cancellationToken);
+        return append.IsFailure
+            ? Result.Failure<MessageView>(append.Error)
+            : await queries.MessageAsync(id, mid.Value, cancellationToken);
+    }
+
+    public async Task<Result<MessagesReadView>> MarkMessagesReadAsync(long id, bool readerIsAgent,
+        ConversationActor actor, CancellationToken cancellationToken)
+    {
+        if (!actor.CanAccess(id) || readerIsAgent && !actor.IsAgent)
+        {
+            return Result.Failure<MessagesReadView>(Forbidden);
+        }
+
+        var loaded = await repository.LoadAsync(id, cancellationToken);
+        if (loaded.IsFailure)
+        {
+            return Result.Failure<MessagesReadView>(loaded.Error);
+        }
+
+        var version = loaded.Value.AggregateVersion;
+        var visible = await repository.WaitForProjectionAsync(ConversationAggregate.StreamId(id), version, cancellationToken);
+        if (visible.IsFailure)
+        {
+            return Result.Failure<MessagesReadView>(visible.Error);
+        }
+
+        var unread = await queries.UnreadIdsAsync(id, readerIsAgent, cancellationToken);
+        if (unread.IsFailure)
+        {
+            return Result.Failure<MessagesReadView>(unread.Error);
+        }
+
+        if (unread.Value.Count == 0)
+        {
+            // Go returns time.Time{} for a read that updated no messages.
+            return Result.Success(new MessagesReadView(id, [], 0, 0, DateTimeOffset.MinValue));
+        }
+
+        var now = clock.GetUtcNow();
+        var change = loaded.Value.MarkMessagesRead(unread.Value, readerIsAgent, now);
+        if (change.IsFailure)
+        {
+            return Result.Failure<MessagesReadView>(change.Error);
+        }
+
+        var append = await repository.AppendAsync(loaded.Value, version, cancellationToken);
+        return append.IsFailure
+            ? Result.Failure<MessagesReadView>(append.Error)
+            : await queries.ReadResultAsync(id, readerIsAgent, unread.Value, now, cancellationToken);
+    }
+
+    private async Task<Result<ProtectedPayload>> ProtectAsync<T>(long id, Guid eventId, long version,
+        string type, T body, CancellationToken cancellationToken)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(body, JsonSerializerOptions.Web);
+        try
+        {
+            return await repository.ProtectPayloadAsync(id, eventId, version, type, bytes, cancellationToken);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+        }
+    }
+}

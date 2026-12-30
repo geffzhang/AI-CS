@@ -24,5 +24,6 @@ public enum ConversationMetadataField
     OperatingSystem,
     Language,
     IpAddress,
-    Location
+    Location,
+    LastSeenAt
 }

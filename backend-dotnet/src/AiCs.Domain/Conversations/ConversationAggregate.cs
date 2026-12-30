@@ -438,7 +438,8 @@ public sealed class ConversationAggregate
     private static bool IsValidMetadataFields(IReadOnlyList<string> fields) =>
         fields.Count > 0
         && fields.All(field => field is
-            "website" or "referrer" or "browser" or "operating_system" or "language" or "ip_address" or "location");
+            "website" or "referrer" or "browser" or "operating_system" or "language" or "ip_address" or "location"
+            or "last_seen_at");
 
     private static string ContactFieldName(ConversationContactField field) => field switch
     {
@@ -457,6 +458,7 @@ public sealed class ConversationAggregate
         ConversationMetadataField.Language => "language",
         ConversationMetadataField.IpAddress => "ip_address",
         ConversationMetadataField.Location => "location",
+        ConversationMetadataField.LastSeenAt => "last_seen_at",
         _ => string.Empty
     };
 

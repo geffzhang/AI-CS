@@ -21,6 +21,105 @@ public sealed class ConversationEventRepositoryTests(PostgreSqlFixture fixture)
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     [Fact]
+    public async Task CancellingAWaitingVisitorDoesNotBlockLaterInitialization()
+    {
+        await using var host = await ConversationIntegrationTestHost.StartAsync(await fixture.CreateIsolatedDatabaseAsync());
+        var locks = host.Services.GetRequiredService<IVisitorConversationLock>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using (await locks.AcquireAsync(73, timeout.Token))
+        {
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+            var waiter = locks.AcquireAsync(73, cancel.Token);
+            await WaitForAdvisoryLockWaiterAsync(host.Services.GetRequiredService<NpgsqlDataSource>(), "visitor:73", timeout.Token);
+            cancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiter);
+        }
+
+        await using var reacquired = await locks.AcquireAsync(73, timeout.Token);
+    }
+
+    [Fact]
+    public async Task ConcurrentInitializationAndResumeKeepOneTokenAndOneSetOfInitialMessages()
+    {
+        var connection = await fixture.CreateIsolatedDatabaseAsync();
+        await using var first = await ConversationIntegrationTestHost.StartAsync(connection);
+        await using var second = await ConversationIntegrationTestHost.StartAsync(connection);
+        var service = first.Services.GetRequiredService<ConversationCommandService>();
+        var other = second.Services.GetRequiredService<ConversationCommandService>();
+        var queries = first.Services.GetRequiredService<IConversationQueries>();
+        var repo = first.Services.GetRequiredService<IConversationEventRepository>();
+        var metadata = new VisitorMetadata("docs", "https://example.test/");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var results = await Task.WhenAll(service.InitializeAsync(new(71), metadata, timeout.Token),
+            other.InitializeAsync(new(71, "human"), metadata, timeout.Token));
+        Assert.All(results, r => Assert.True(r.IsSuccess, r.Error?.Message));
+        var id = results[0].Value.ConversationId;
+        Assert.Equal(id, results[1].Value.ConversationId);
+        Assert.True(results[0].Value.AccessToken == results[1].Value.AccessToken);
+        Assert.Equal(64, results[0].Value.AccessToken.Length);
+        Assert.True(results[0].Value.AccessToken.All(char.IsAsciiHexDigitLower));
+        var before = (await queries.DetailAsync(id)).Value;
+        var resume = await service.InitializeAsync(new(71), new("other", Browser: "Chrome"), timeout.Token);
+        Assert.True(resume.IsSuccess, resume.Error?.Message);
+        Assert.True(resume.Value.AccessToken == results[0].Value.AccessToken);
+        var detail = (await queries.DetailAsync(id)).Value;
+        Assert.Equal("docs", detail.Website);
+        Assert.Equal("Chrome", detail.Browser);
+        Assert.True(detail.LastSeenAt > before.LastSeenAt);
+        Assert.Equal(5, (await repo.LoadAsync(id, default)).Value.AggregateVersion);
+        Assert.Equal(["Visitor opened the page [docs]", "Visitor came from [https://example.test/]"],
+            (await queries.MessagesAsync(id)).Value.Select(x => x.Content));
+        Assert.Equal(1, (await queries.ListAsync(3)).Value.Total);
+    }
+
+    [Fact]
+    public async Task CommandsEnforceActorIdentityAndPersistContactMessageAndReadTransitions()
+    {
+        await using var host = await ConversationIntegrationTestHost.StartAsync(await fixture.CreateIsolatedDatabaseAsync());
+        var service = host.Services.GetRequiredService<ConversationCommandService>();
+        var repo = host.Services.GetRequiredService<IConversationEventRepository>();
+        var queries = host.Services.GetRequiredService<IConversationQueries>();
+        var init = await service.InitializeAsync(new(72), new(), default);
+        Assert.True(init.IsSuccess, init.Error?.Message);
+        var id = init.Value.ConversationId;
+        var visitor = ConversationActor.Visitor(id);
+        var agent = ConversationActor.Agent(23);
+        async Task<long> Version() => (await repo.LoadAsync(id, default)).Value.AggregateVersion;
+
+        Assert.True((await service.UpdateContactAsync(id, null, null, null, visitor, default)).IsFailure);
+        Assert.True((await service.UpdateContactAsync(id, " a@example.test ", " 123 ", null, visitor, default)).IsSuccess);
+        var contact = await service.UpdateContactAsync(id, null, " ", " note ", agent, default);
+        Assert.Equal("a@example.test", contact.Value.Email);
+        Assert.Equal("", contact.Value.Phone);
+        Assert.Equal("note", contact.Value.Notes);
+        var invalid = await service.CreateMessageAsync(new(id, "bad", false), visitor, "invalid", default);
+        Assert.Equal("conversation.forbidden", invalid.Error.Code);
+        Assert.True((await service.CreateMessageAsync(new(id, "bad", true), visitor, init.Value.AccessToken, default)).IsFailure);
+        var sent = await service.CreateMessageAsync(new(id, "answer", true), agent, null, default);
+        Assert.Equal(23, sent.Value.SenderId);
+        Assert.Equal(23, (await queries.DetailAsync(id)).Value.AgentId);
+        Assert.True((await service.MarkMessagesReadAsync(id, true, visitor, default)).IsFailure);
+        var read = await service.MarkMessagesReadAsync(id, false, visitor, default);
+        Assert.Equal([sent.Value.Id], read.Value.MessageIds);
+        var version = await Version();
+        var noChange = (await service.MarkMessagesReadAsync(id, false, visitor, default)).Value;
+        Assert.Equal(0, noChange.Updated);
+        Assert.Equal(DateTimeOffset.MinValue, noChange.ReadAt);
+        Assert.Equal(version, await Version());
+        Assert.True((await service.CloseAsync(id, 23, default)).IsSuccess);
+        Assert.True((await service.CloseAsync(id, 23, default)).IsSuccess);
+        Assert.True((await service.CreateMessageAsync(new(id, "closed", true), agent, null, default)).IsFailure);
+        Assert.Equal(version + 1, await Version());
+        var reopened = await service.CreateMessageAsync(new(id, "", false, "/manual", "document",
+            "manual.pdf", 12, "application/pdf"), visitor, init.Value.AccessToken, default);
+        Assert.True(reopened.IsSuccess, reopened.Error?.Message);
+        Assert.Equal(0, reopened.Value.SenderId);
+        Assert.Equal("open", (await queries.DetailAsync(id)).Value.Status);
+        Assert.Equal(0, (await service.CreateMessageAsync(new(id, "demo", false), agent, null, default)).Value.SenderId);
+        Assert.Equal(reopened.Value, (await queries.MessagesAsync(id)).Value.Single(m => m.Id == reopened.Value.Id));
+    }
+
+    [Fact]
     public async Task ConversationAndMessageIdsUseIndependentPositiveSequences()
     {
         await using var host = await ConversationIntegrationTestHost.StartAsync(fixture.ConnectionString);

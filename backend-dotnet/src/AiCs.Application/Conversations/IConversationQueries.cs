@@ -13,6 +13,7 @@ public interface IConversationQueries
         string status = "open", CancellationToken cancellationToken = default);
     Task<Result<IReadOnlyList<MessageView>>> MessagesAsync(long id, bool includeAiMessages = false,
         CancellationToken cancellationToken = default);
+    Task<Result<MessageView>> MessageAsync(long id, long messageId, CancellationToken cancellationToken = default);
     Task<Result<IReadOnlyList<long>>> UnreadIdsAsync(long id, bool readerIsAgent,
         CancellationToken cancellationToken = default);
     Task<Result<MessagesReadView>> ReadResultAsync(long id, bool readerIsAgent,

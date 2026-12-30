@@ -156,6 +156,16 @@ public sealed class PostgreSqlConversationQueries(NpgsqlDataSource db) : IConver
         return Result.Success<IReadOnlyList<ConversationSummary>>(items);
     }
 
+    public async Task<Result<MessageView>> MessageAsync(long id, long messageId, CancellationToken cancellationToken = default)
+    {
+        await using var command = db.CreateCommand("SELECT row_to_json(m) FROM messages m WHERE conversation_id=$1 AND id=$2");
+        command.Parameters.AddWithValue(id);
+        command.Parameters.AddWithValue(messageId);
+        return await command.ExecuteScalarAsync(cancellationToken) is string json
+            ? Result.Success(Parse<MessageView>(json))
+            : Result.Failure<MessageView>(Error.Failure("message.not_found", "Message projection not found."));
+    }
+
     public Task<Result<IReadOnlyList<MessageView>>> MessagesAsync(long id, bool includeAiMessages = false,
         CancellationToken cancellationToken = default) =>
         ReadMessagesAsync<MessageView>(id, includeAiMessages, """
