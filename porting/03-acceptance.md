@@ -1,4 +1,4 @@
-# 身份切片验收（任务 1 与任务 8）
+# 身份与人工聊天 HTTP 验收
 
 固定 Go `19b298db1d7e47f5532ddcea6051c2e9e3f2988d`，Compendium `c638eb2f2872335f4effcad4d7baabe2d81a1996`。本账记录 Go 参照/差分器，以及 .NET 身份切片的量化验收；不代表其他后端域或生产检索健康能力完成。
 
@@ -62,6 +62,38 @@ Remove-Item Env:\AICS_IDENTITY_INTEGRATION
 | 受控健康宿主差分 | 6 个场景、4 个方法/路径组合、0 差异 |
 | `go test -count=1 -json ./...` | 通过；2 个 Go 测试通过，其余包无测试文件 |
 
-唯一全量测试失败为 `PostgreSqlEventStoreTests.InitializesAnEmptyProjectionAndAppendsEventsWithOptimisticConcurrency`：全量运行断言空投影时观察到 33 个既有用户；同一测试单独过滤运行通过 1/1。该共享测试状态问题尚未修复，不能将全量 .NET 测试记为全绿。
+身份切片当时唯一全量测试失败为 `PostgreSqlEventStoreTests.InitializesAnEmptyProjectionAndAppendsEventsWithOptimisticConcurrency`：全量运行断言空投影时观察到 33 个既有用户；同一测试单独过滤运行通过 1/1。后续聊天切片已隔离测试数据库，复验见下。
 
-已映射身份 API 的根路径和 `/api` 路径，包括登录/登出、管理员用户与客服资料端点。健康差分仅由测试宿主注入 fake 完成；生产 API 尚未接入真实 `IRetrievalHealth`，4 条健康/指标路由仍未验收。头像/Supabase Storage、AI 配置转移、MEAI、Pgvector/RAG、聊天/会话/消息、WebSocket 及其他 Go 后端域仍未实现；C01/C02/C03 仅部分覆盖。
+已映射身份 API 的根路径和 `/api` 路径，包括登录/登出、管理员用户与客服资料端点。健康差分仅由测试宿主注入 fake 完成；生产 API 尚未接入真实 `IRetrievalHealth`，4 条健康/指标路由仍未验收。头像/Supabase Storage、AI 配置转移、MEAI、Pgvector/RAG、WebSocket 及其他 Go 后端域仍未实现；C01/C02/C03 仅部分覆盖。
+
+## 人工聊天 HTTP 核心（Task 8–9）
+
+参照：[锁文件](./reference-lock.json) 中 Go `19b298db1d7e47f5532ddcea6051c2e9e3f2988d`（backend tree `24b57d5c8208051321f30f5e186e53d25033b022`），Compendium `c638eb2f2872335f4effcad4d7baabe2d81a1996`。实测 SDK 10.0.401，UTC+08:00。
+
+| 检查 | 实测结果 |
+|---|---|
+| Release 构建，警告视为错误 | 0 警告、0 错误 |
+| .NET 全量测试 | 198 执行、198 通过、0 失败、0 跳过（领域 29、应用 31、API 70、基础设施 68） |
+| 空投影回归 | 独立数据库，全量通过；另行过滤 1/1 通过 |
+| Python 默认测试 | 23 项，18 通过、0 失败、5 项环境开关跳过；另启聊天和健康开关 3/3 通过，含失败脱敏 |
+| Go 自比较：auth,users,profile,health,conversations | 136 场景、38 个方法/路径组合、0 差异 |
+| Go 自比较：以上再加 messages | 158 场景、44 个方法/路径组合、0 差异 |
+| .NET 生产 API：auth,users,profile,conversations,messages | 152 场景、40 个方法/路径组合、0 差异 |
+
+各行独立统计，不相加。生产 API 使用单个全新 PostgreSQL 17.4 实例，`profile` 在两次前缀回放之间清理用户。152 个场景中身份占 112 个，聊天占 40 个（会话 9、消息 11，各执行两遍）。逐项核对预期的 `case` 前缀、方法及路径；聊天语料使用令牌占位符，未发现原始凭据。运行结束未发现残留测试 API 或运行中的测试数据库容器。
+
+在仓库根目录复验（先按[后端说明](../backend-dotnet/README.md)准备依赖及参照环境）：
+
+```powershell
+Push-Location .\backend-dotnet
+try {
+    dotnet build AiCs.slnx -c Release -warnaserror
+    dotnet test AiCs.slnx -c Release --no-build
+} finally { Pop-Location }
+python -B -m unittest -v porting.test_identity_diff
+pwsh -NoProfile -File .\porting\Invoke-IdentityDiff.ps1 -Mode Verify -Suite auth,users,profile,health,conversations
+pwsh -NoProfile -File .\porting\Invoke-IdentityDiff.ps1 -Mode Verify -Suite auth,users,profile,health,conversations,messages
+dotnet .\backend-dotnet\tests\AiCs.Api.DifferentialTestHost\bin\Release\net10.0\AiCs.Api.DifferentialTestHost.dll --chat
+```
+
+**零差异仅指固定语料。** AI 模式、AI 模型列表及内部知识库会话未实现，权限检查通过后返回 501；未知非空模式返回 400，而 Go 可接受任意模式。已登录但无 `chat` 权限的非管理员以访客身份发消息必须提供该会话的有效访客令牌，不得冒充客服。未接入可选 XDB 地理查询；数字搜索样例不能证明重音排序等价。历史 MySQL 导入、实时通信、上传、邮件、自动关闭及 UI 不在本次验收范围。
