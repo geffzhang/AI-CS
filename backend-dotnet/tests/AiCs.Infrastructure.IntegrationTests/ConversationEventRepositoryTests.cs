@@ -21,6 +21,64 @@ public sealed class ConversationEventRepositoryTests(PostgreSqlFixture fixture)
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     [Fact]
+    public async Task RetryAfterFailedAppendDoesNotMistakePendingIdForACommittedConversation()
+    {
+        await using var host = await ConversationIntegrationTestHost.StartAsync(
+            await fixture.CreateIsolatedDatabaseAsync(), failFirstAppend: true);
+        var commands = host.Services.GetRequiredService<ConversationCommandService>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        Assert.True((await commands.InitializeAsync(new(78), new(), timeout.Token)).IsFailure);
+        var retry = await commands.InitializeAsync(new(78), new(), timeout.Token);
+        Assert.True(retry.IsSuccess, retry.Error?.Message);
+        await using var pending = host.Services.GetRequiredService<NpgsqlDataSource>()
+            .CreateCommand("SELECT count(*) FROM pending_visitor_initializations");
+        Assert.Equal(0L, await pending.ExecuteScalarAsync(timeout.Token));
+    }
+
+    [Fact]
+    public async Task RetryRecoversCommittedCreationBeforeLookingUpTheVisitor()
+    {
+        await using var host = await ConversationIntegrationTestHost.StartAsync(await fixture.CreateIsolatedDatabaseAsync());
+        var services = host.Services;
+        var commands = services.GetRequiredService<ConversationCommandService>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await services.GetRequiredService<OrderedProjectionWorker>().StopAsync(timeout.Token);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+        var first = commands.InitializeAsync(new(75), new(), cancel.Token);
+        var db = services.GetRequiredService<NpgsqlDataSource>();
+        await using var check = db.CreateCommand("SELECT count(DISTINCT stream_id) FROM event_store");
+        while ((long)(await check.ExecuteScalarAsync(timeout.Token))! == 0)
+        {
+            await Task.Delay(20, timeout.Token);
+        }
+
+        cancel.Cancel();
+        Assert.True((await first).IsFailure);
+        var queries = services.GetRequiredService<IConversationQueries>();
+        Assert.Null((await queries.FindOpenAsync(75)).Value);
+        await using (await services.GetRequiredService<IVisitorConversationLock>().AcquireAsync(75, timeout.Token))
+        {
+            var recovered = (await queries.FindOpenAsync(75)).Value;
+            Assert.NotNull(recovered);
+            Assert.Single((await queries.MessagesAsync(recovered.Id)).Value);
+        }
+        Assert.Equal(1L, await check.ExecuteScalarAsync(timeout.Token));
+    }
+
+    [Fact]
+    public async Task VisitorLeasesCannotExhaustTheProjectionConnectionPool()
+    {
+        var options = new NpgsqlConnectionStringBuilder(await fixture.CreateIsolatedDatabaseAsync()) { MaxPoolSize = 2 };
+        await using var host = await ConversationIntegrationTestHost.StartAsync(options.ConnectionString);
+        var locks = host.Services.GetRequiredService<IVisitorConversationLock>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await using var first = await locks.AcquireAsync(76, timeout.Token);
+        await using var second = await locks.AcquireAsync(77, timeout.Token);
+        await using var connection = await host.Services.GetRequiredService<NpgsqlDataSource>().OpenConnectionAsync(timeout.Token);
+        Assert.Equal(System.Data.ConnectionState.Open, connection.State);
+    }
+
+    [Fact]
     public async Task CancellingAWaitingVisitorDoesNotBlockLaterInitialization()
     {
         await using var host = await ConversationIntegrationTestHost.StartAsync(await fixture.CreateIsolatedDatabaseAsync());

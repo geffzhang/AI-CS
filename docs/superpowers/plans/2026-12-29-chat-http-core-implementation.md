@@ -380,6 +380,7 @@ Commit as `feat: add rebuildable conversation projections`.
 - Modify: `backend-dotnet/src/AiCs.Infrastructure/DependencyInjection.cs`
 - Create: `backend-dotnet/src/AiCs.Application/Conversations/IVisitorConversationLock.cs`
 - Create: `backend-dotnet/src/AiCs.Infrastructure/Persistence/PostgreSqlVisitorConversationLock.cs`
+- Create: `backend-dotnet/src/AiCs.Infrastructure/Persistence/Migrations/0003_pending_visitor_initializations.sql`
 - Create: `backend-dotnet/tests/AiCs.Application.Tests/Conversations/ConversationCommandServiceTests.cs`
 - Modify: `backend-dotnet/tests/AiCs.Infrastructure.IntegrationTests/ConversationEventRepositoryTests.cs`
 
@@ -403,6 +404,8 @@ Expected: application service is missing and tests fail to compile.
 Serialize initialization for the same visitor with a PostgreSQL session advisory lock behind `IVisitorConversationLock`. Hold the lock while looking up an open visitor conversation, appending a new conversation plus initial message events if absent, and waiting for projection visibility. Release the connection/lock in `IAsyncDisposable.DisposeAsync`, including cancellation and exception paths. A resumed conversation updates `last_seen_at`, fills only previously empty visitor metadata, and decrypts the original access token from the creation event so the Go response remains usable without storing plaintext in the projection.
 
 - [ ] **Step 4: Implement contact, close, message, and read commands**
+
+Initialization uses a separate PostgreSQL lock pool. Before appending a creation, record its pending conversation ID under the visitor lock. On retry, process that stream before looking up the open conversation, clearing the marker only after successful processing. This table coordinates recovery; the event stream remains authoritative.
 
 Append all state transitions through `IConversationEventRepository`; never update projection tables from a command. Include JSON attachment fields unchanged in the protected message payload. Visitor messages update `last_seen_at`, every message updates `updated_at`, the first agent message assigns `agent_id`, visitor messages reopen a closed conversation, agent messages to closed conversations fail, and repeated close is idempotent.
 

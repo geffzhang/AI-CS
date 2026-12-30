@@ -76,7 +76,8 @@ public static class DependencyInjection
         services.AddSingleton<IConversationEventRepository, ConversationEventRepository>();
         services.AddSingleton<IConversationIdGenerator, PostgreSqlConversationIdGenerator>();
         services.TryAddSingleton(TimeProvider.System);
-        services.AddSingleton<IVisitorConversationLock, PostgreSqlVisitorConversationLock>();
+        services.AddSingleton<IVisitorConversationLock>(provider => new PostgreSqlVisitorConversationLock(
+            connectionString, provider.GetRequiredService<OrderedProjectionWorker>()));
         services.AddSingleton<ConversationCommandService>();
         services.AddSingleton<IUserEventRepository, UserEventRepository>();
         services.AddSingleton<IUserQueries, PostgreSqlUserQueries>();

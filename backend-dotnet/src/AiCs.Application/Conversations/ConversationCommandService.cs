@@ -87,10 +87,15 @@ public sealed class ConversationCommandService(
             return Result.Failure<InitializedConversation>(aggregate.Error);
         }
 
+        await lease.TrackCreationAsync(id, cancellationToken);
         var append = await repository.AppendAsync(aggregate.Value, 0, cancellationToken);
-        return append.IsFailure
-            ? Result.Failure<InitializedConversation>(append.Error)
-            : Result.Success(new InitializedConversation(id, aggregate.Value.State.Status, token));
+        if (append.IsFailure)
+        {
+            return Result.Failure<InitializedConversation>(append.Error);
+        }
+
+        await lease.ConfirmCreationAsync(cancellationToken);
+        return Result.Success(new InitializedConversation(id, aggregate.Value.State.Status, token));
     }
 
     private async Task<Result<InitializedConversation>> ResumeAsync(
