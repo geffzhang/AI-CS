@@ -64,5 +64,12 @@ public sealed class MessageControllerContractTests(PostgreSqlApiFixture fixture)
         await JsonAsync(await agent.PostAsJsonAsync(path, reply), HttpStatusCode.BadRequest);
         await JsonAsync(await client.PostAsJsonAsync(path, new { conversation_id = id, content = "again" }));
         Assert.Equal("open", (await JsonAsync(await client.GetAsync(detail))).GetProperty("status").GetString());
+        await SignInAsync(factory, agent, "kb_test");
+        var visitorMessage = new { conversation_id = id, content = "visitor", sender_is_agent = false, sender_id = 99 };
+        await JsonAsync(await agent.PostAsJsonAsync(path, visitorMessage), HttpStatusCode.Forbidden);
+        agent.DefaultRequestHeaders.Add("X-Conversation-Token", init.GetProperty("access_token").GetString());
+        await JsonAsync(await agent.PostAsJsonAsync(path, reply), HttpStatusCode.Forbidden);
+        var asVisitor = await JsonAsync(await agent.PostAsJsonAsync(path, visitorMessage));
+        Assert.Equal(0, asVisitor.GetProperty("sender_id").GetInt64());
     }
 }

@@ -99,7 +99,8 @@ public sealed class ConversationController(ConversationCommandService commands, 
         var agent = await permissions.RequireAsync(User, internalOnly ? "kb_test" : "chat", cancellationToken);
         if (agent.Result is not null) return agent.Result;
         if (internalOnly) return UnsupportedInternal();
-        var result = await queries.ListAsync(agent.Value!.AgentId, Request.Query["status"].FirstOrDefault() ?? "open",
+        var status = Request.Query["status"].FirstOrDefault();
+        var result = await queries.ListAsync(agent.Value!.AgentId, string.IsNullOrEmpty(status) ? "open" : status,
             PageParameter("page", 1), PageParameter("page_size", 50), cancellationToken);
         if (result.IsFailure) return ApiControllerSupport.Error(this, 500, "查询对话列表失败");
         var page = result.Value;
@@ -116,12 +117,12 @@ public sealed class ConversationController(ConversationCommandService commands, 
         var agent = await permissions.RequireAsync(User, "chat", cancellationToken);
         if (agent.Result is not null) return agent.Result;
         var query = Request.Query["q"].FirstOrDefault();
-        if (string.IsNullOrWhiteSpace(query)) return ApiControllerSupport.Error(this, 400, "搜索关键词不能为空");
+        if (string.IsNullOrEmpty(query)) return ApiControllerSupport.Error(this, 400, "搜索关键词不能为空");
         var type = Request.Query["type"].FirstOrDefault() ?? "visitor";
         if (type == "internal") return UnsupportedInternal();
         if (type is not ("visitor" or "")) return Ok(Array.Empty<SummaryResponse>());
-        var result = await queries.SearchAsync(query, agent.Value!.AgentId,
-            Request.Query["status"].FirstOrDefault() ?? "open", cancellationToken);
+        var status = Request.Query["status"].FirstOrDefault() ?? "open";
+        var result = await queries.SearchAsync(query, agent.Value!.AgentId, status == "" ? "all" : status, cancellationToken);
         return result.IsSuccess
             ? Ok(result.Value.Select(c => Summary(c, false)))
             : ApiControllerSupport.Error(this, 500, "搜索失败");

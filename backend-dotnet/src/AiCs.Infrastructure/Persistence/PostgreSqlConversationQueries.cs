@@ -126,7 +126,7 @@ public sealed class PostgreSqlConversationQueries(NpgsqlDataSource db) : IConver
     public async Task<Result<IReadOnlyList<ConversationSummary>>> SearchAsync(string query, long agentId,
         string status = "open", CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(query))
+        if (string.IsNullOrEmpty(query))
         {
             return Result.Failure<IReadOnlyList<ConversationSummary>>(
                 Error.Validation("conversation.query.required", "A search query is required."));

@@ -14,8 +14,15 @@ public sealed class AgentPermissionSupport(IUserQueries users, IConversationQuer
         return string.IsNullOrEmpty(header) ? request.Query["access_token"].FirstOrDefault()?.Trim() ?? "" : header;
     }
 
-    public async Task<ActionResult<ConversationActor>> RequireAsync(ClaimsPrincipal principal, string permission,
-        CancellationToken cancellationToken)
+    public Task<ActionResult<ConversationActor>> RequireAsync(ClaimsPrincipal principal, string permission,
+        CancellationToken cancellationToken) => ResolveAsync(principal, permission, null, cancellationToken);
+
+    public Task<ActionResult<ConversationActor>> MessageSenderAsync(ClaimsPrincipal principal,
+        CreateMessageRequest request, CancellationToken cancellationToken) =>
+        ResolveAsync(principal, "chat", request.SenderIsAgent ? null : request.ConversationId, cancellationToken);
+
+    private async Task<ActionResult<ConversationActor>> ResolveAsync(ClaimsPrincipal principal, string permission,
+        long? visitorConversationId, CancellationToken cancellationToken)
     {
         if (principal.Identity?.IsAuthenticated != true ||
             !long.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), NumberStyles.None,
@@ -34,6 +41,8 @@ public sealed class AgentPermissionSupport(IUserQueries users, IConversationQuer
 
         if (caller.Value.Role != "admin" && !caller.Value.Permissions.Contains(permission, StringComparer.Ordinal))
         {
+            // The command validates the conversation token for every visitor actor.
+            if (visitorConversationId is long conversationId) return ConversationActor.Visitor(conversationId);
             return Denied($"权限不足：缺少功能权限 {permission}");
         }
 

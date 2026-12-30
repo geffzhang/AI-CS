@@ -73,6 +73,12 @@ public sealed class ConversationControllerContractTests(PostgreSqlApiFixture fix
         var search = await JsonAsync(await client.GetAsync($"{prefix}/conversations/search?q={visitor}"));
         Assert.Equal(id, search[0].GetProperty("id").GetInt64());
         Assert.False(search[0].TryGetProperty("chat_mode", out _));
+        var emptyStatus = await JsonAsync(await client.GetAsync($"{prefix}/conversations/search?q={visitor}&status="));
+        Assert.True(JsonElement.DeepEquals(search, emptyStatus));
+        var emptyPage = await JsonAsync(await client.GetAsync(prefix + "/conversations?status="));
+        Assert.True(JsonElement.DeepEquals(page, emptyPage));
+        var spaces = await JsonAsync(await client.GetAsync(prefix + "/conversations/search?q=%20"));
+        Assert.Contains(spaces.EnumerateArray(), x => x.GetProperty("id").GetInt64() == id);
         Assert.True((await JsonAsync(await client.PostAsync(path + "/close", null))).GetProperty("ok").GetBoolean());
     }
 
@@ -102,6 +108,7 @@ public sealed class ConversationControllerContractTests(PostgreSqlApiFixture fix
         await SignInAsync(factory, client, "chat");
         await Error(await client.GetAsync(prefix + "/conversations?type=internal"), HttpStatusCode.Forbidden, "权限不足：缺少功能权限 kb_test");
         await Error(await client.GetAsync(prefix + "/conversations/search?q=test&type=internal"), HttpStatusCode.NotImplemented, unsupported);
+        await Error(await client.GetAsync(prefix + "/conversations/search?q=%20&type=internal"), HttpStatusCode.NotImplemented, unsupported);
         await Error(await client.GetAsync(prefix + "/conversations/search"), HttpStatusCode.BadRequest, "搜索关键词不能为空");
     }
 }

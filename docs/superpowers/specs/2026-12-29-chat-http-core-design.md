@@ -96,6 +96,7 @@ Register all new event types before deserialization. HTTP write commands append 
 - Preserve an existing `location` and return the field, but do not perform IP-to-location lookup in this slice. Without XDB data, Go uses a no-op GeoIP resolver; configured IP2Region XDB v4/v6 lookup is a recorded difference for a later slice.
 - Visitor access uses `X-Conversation-Token` first and then the `access_token` query parameter. Agent access uses the existing AgentToken authentication and permission checks; never trust `X-User-Id`.
 - A logged-in agent sending a visitor message still has `sender_id` forced to `0`. An agent message uses the authenticated ID rather than the request's `sender_id`.
+- Approved authorization difference: unlike Go, a logged-in non-admin without `chat` permission must present the target conversation's valid visitor token to send as a visitor. This never grants agent sending privileges.
 - Creating a message updates conversation `updated_at`; visitor messages also update `last_seen_at`. The first agent message assigns `agent_id` when it is unset.
 - Contact updates require at least one non-null field and trim supplied values. Missing or `null` values do not overwrite stored values.
 - Conversation listing defaults to `type=visitor`, `status=open`, `page=1`, and `page_size=50`; page size is capped at 100. Preserve Go's visibility rules, `total_unread`, `has_participated`, last-message summary, ordering, and response fields.

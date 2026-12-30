@@ -17,10 +17,12 @@ public sealed class MessageController(ConversationCommandService commands, IConv
     {
         var body = await ApiControllerSupport.ReadJsonAsync(Request, cancellationToken, static () => new MessageBody());
         if (body.Value is not { ConversationId: > 0 } input) return InvalidBody();
+        var request = new CreateMessageRequest(input.ConversationId, input.Content ?? "", input.SenderIsAgent,
+            input.FileUrl, input.FileType, input.FileName, input.FileSize, input.MimeType);
         ConversationActor actor;
         if (User.Identity?.IsAuthenticated == true)
         {
-            var agent = await permissions.RequireAsync(User, "chat", cancellationToken);
+            var agent = await permissions.MessageSenderAsync(User, request, cancellationToken);
             if (agent.Result is not null) return agent.Result;
             actor = agent.Value!;
         }
@@ -30,8 +32,6 @@ public sealed class MessageController(ConversationCommandService commands, IConv
             actor = ConversationActor.Visitor(input.ConversationId);
         }
 
-        var request = new CreateMessageRequest(input.ConversationId, input.Content ?? "", input.SenderIsAgent,
-            input.FileUrl, input.FileType, input.FileName, input.FileSize, input.MimeType);
         var result = await commands.CreateMessageAsync(request, actor, AgentPermissionSupport.VisitorToken(Request),
             cancellationToken);
         if (result.IsSuccess) return Ok(result.Value);

@@ -1,6 +1,6 @@
 # AI-CS .NET 10 backend
 
-This directory contains the .NET 10 identity API and its tests. The Go implementation and the pinned differential corpus remain the behavior reference.
+This directory contains the .NET 10 identity and human chat APIs and their tests. The Go implementation and the pinned differential corpus remain the behavior reference.
 
 ## Prerequisites
 
@@ -29,7 +29,7 @@ The API requires `ConnectionStrings__Postgres` and `ENCRYPTION_KEY` in its proce
 - `ADMIN_USERNAME` is optional and defaults to `admin`.
 - `ADMIN_PASSWORD` is optional. If it is absent, default-admin creation is skipped. If configured, the account is created only when the username does not already exist; startup does not replace an existing password.
 
-Before serving requests, startup initializes the Compendium PostgreSQL event-store schema, applies SQL migrations, validates the encryption key, recovers the identity projection, and waits for the projection to reach the identity stream version. Keep credentials and key material in environment variables; do not commit them or include them in logs.
+Before serving requests, startup initializes the Compendium PostgreSQL event-store schema, applies SQL migrations, validates the encryption key, recovers identity and conversation projections, and waits for the identity projection to reach the identity stream version. Keep credentials and key material in environment variables; do not commit them or include them in logs.
 
 The following PowerShell example creates a fresh local-only PostgreSQL container, generates credentials in the current process, and starts the API on loopback. Stop the API with Ctrl+C; the `finally` block stops and removes the disposable container.
 
@@ -76,7 +76,7 @@ This example is for local development only. The generated database password, enc
 
 ## API routes
 
-The identity controllers expose each route under both the root prefix and `/api`:
+The controllers expose each route under both the root prefix and `/api`:
 
 | Method | Root route | `/api` route |
 |---|---|---|
@@ -91,6 +91,18 @@ The identity controllers expose each route under both the root prefix and `/api`
 | `POST` | `/admin/agents` | `/api/admin/agents` |
 | `GET` | `/agent/profile/{user_id}` | `/api/agent/profile/{user_id}` |
 | `PUT` | `/agent/profile/{user_id}` | `/api/agent/profile/{user_id}` |
+| `POST` | `/conversation/init` | `/api/conversation/init` |
+| `GET` | `/conversations/{id}` | `/api/conversations/{id}` |
+| `PUT` | `/conversations/{id}/contact` | `/api/conversations/{id}/contact` |
+| `GET` | `/conversations` | `/api/conversations` |
+| `GET` | `/conversations/search` | `/api/conversations/search` |
+| `POST` | `/conversations/{id}/close` | `/api/conversations/{id}/close` |
+| `POST`, `GET` | `/messages` | `/api/messages` |
+| `PUT` | `/messages/read` | `/api/messages/read` |
+
+Initialize with a positive `visitor_id` and omitted or `human` chat mode. Use the returned token in `X-Conversation-Token` (preferred over the `access_token` query parameter). Agent operations use the authenticated agent and effective permissions, never `X-User-Id`. A signed-in non-admin without `chat` must provide a valid visitor token to send as a visitor. JSON attachments carry metadata only.
+
+AI mode, `GET /conversations/ai-models`, `POST /conversations/internal`, and internal list/search requests return explicit 501 errors after applicable access checks. Other non-empty unknown modes return 400.
 
 ## Identity differential replay
 
@@ -142,4 +154,4 @@ The test starts and stops its own host process. Do not start a second host on po
 
 ## Deferred scope
 
-This identity slice does not implement avatar storage, Supabase Storage, Pgvector/RAG, AI/MEAI service integration or AI configuration transfer, chat/session/message behavior, or WebSocket endpoints. These remain separate follow-up work; this API does not expose placeholder routes for them.
+This slice does not implement avatar or multipart file storage, Supabase Storage, Pgvector/RAG, AI/MEAI integration or AI configuration transfer, WebSockets, email, automatic closure, historical import, or GeoIP lookup.
