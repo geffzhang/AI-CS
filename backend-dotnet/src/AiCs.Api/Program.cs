@@ -49,6 +49,7 @@ builder.Services
         _ => { });
 builder.Services.AddAuthorization();
 builder.Services.AddScoped<AdminAccessFilter>();
+builder.Services.AddScoped<AgentPermissionSupport>();
 builder.Services.AddSingleton(BootstrapAdminOptions.FromConfiguration(builder.Configuration));
 builder.Services.AddSingleton<DefaultAdminBootstrapper>();
 builder.Services.AddHostedService(provider => provider.GetRequiredService<DefaultAdminBootstrapper>());

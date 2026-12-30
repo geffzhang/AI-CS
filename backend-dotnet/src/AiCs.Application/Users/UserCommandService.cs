@@ -627,7 +627,8 @@ public sealed class UserCommandService(
         return Result.Success(new AuthenticatedUser(
             credential.Value.Id,
             credential.Value.Username,
-            credential.Value.Role));
+            credential.Value.Role,
+            credential.Value.Permissions));
     }
 
     private async Task<Result<UserAggregate>> LoadAtSnapshotAsync(

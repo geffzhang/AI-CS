@@ -22,7 +22,7 @@ public sealed record AgentProfile(
     string Email,
     bool ReceiveAiConversations);
 
-public sealed record AuthenticatedUser(long Id, string Username, string Role);
+public sealed record AuthenticatedUser(long Id, string Username, string Role, IReadOnlyList<string> Permissions);
 
 public sealed record UserCredential(
     long Id,

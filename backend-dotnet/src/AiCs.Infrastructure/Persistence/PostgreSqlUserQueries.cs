@@ -160,7 +160,7 @@ public sealed class PostgreSqlUserQueries(
             await using var connection = await dataSource.OpenConnectionAsync(cancellationToken)
                 .ConfigureAwait(false);
             await using var command = new NpgsqlCommand(
-                "SELECT id, username, role FROM users WHERE id = @id",
+                "SELECT id, username, role, permissions FROM users WHERE id = @id",
                 connection);
             command.Parameters.AddWithValue("id", id);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -168,7 +168,8 @@ public sealed class PostgreSqlUserQueries(
                 ? Result.Success(new AuthenticatedUser(
                     reader.GetInt64(0),
                     reader.GetString(1),
-                    reader.GetString(2)))
+                    reader.GetString(2),
+                    EffectivePermissions(reader.GetString(2), reader.GetString(3))))
                 : NotFound<AuthenticatedUser>();
         }
         catch (OperationCanceledException)

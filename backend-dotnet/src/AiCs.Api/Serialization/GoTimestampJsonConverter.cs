@@ -6,6 +6,14 @@ namespace AiCs.Api.Serialization;
 
 public sealed class GoTimestampJsonConverter : JsonConverterFactory
 {
+    // Go's conversation summaries and read receipts use timeFormat, not raw message precision.
+    internal static string Timestamp(DateTimeOffset? value) => value switch
+    {
+        null => "",
+        { } time when time == DateTimeOffset.MinValue => "0001-01-01T00:00:00Z",
+        { } time => Format(time.AddTicks(-(time.Ticks % TimeSpan.TicksPerSecond)))
+    };
+
     public override bool CanConvert(Type typeToConvert) =>
         typeToConvert == typeof(DateTimeOffset) || typeToConvert == typeof(DateTime);
 
