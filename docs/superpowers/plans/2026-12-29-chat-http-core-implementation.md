@@ -16,6 +16,7 @@
 - Keep one-site semantics and both root and `/api` route aliases; do not add tenant or organization behavior.
 - Conversation streams use `conversation:<positive-decimal-id>`; public conversation/message IDs come from PostgreSQL sequences, never stream versions.
 - Protect event payloads containing visitor details, contact data, access tokens, or message content with the existing AES-GCM protector and a DEK stored as aggregate type `conversation`; hash visitor tokens in projections.
+- Conversation payload AAD binds aggregate type, aggregate ID, event type, aggregate version, and event ID. Preserve the existing protector methods and their AAD encoding for identity events; add event-ID-aware overloads for conversation events. Encode event ID as canonical `Guid.ToString("N")` after the existing AAD fields.
 - Do not erase keys/history on close, add a deletion policy, or store plaintext access tokens or credentials in logs, tests, corpus, or expected output.
 - Human mode only. Explicitly unsupported AI/internal operations return HTTP 501 with the approved Chinese JSON errors; unknown non-empty `chat_mode` returns 400.
 - Use the exact error values: `chat_mode=ai` returns `{"error":"AI 模式暂未实现"}`; internal create/list/search returns `{"error":"内部知识库会话暂未实现"}`; and AI model listing returns `{"error":"AI 模型列表暂未实现"}`.
@@ -38,6 +39,7 @@
 | `backend-dotnet/src/AiCs.Infrastructure/Persistence/OrderedProjectionWorker.cs` | Scope projection application/recovery/rebuilding to owned streams and expose startup recovery for all streams. |
 | `backend-dotnet/src/AiCs.Infrastructure/Persistence/UserProjectionApplier.cs` | Declare that the existing user projection owns only `identity`. |
 | `backend-dotnet/src/AiCs.Domain/Conversations/` | Conversation aggregate, state transitions, and versioned event types/payload records. |
+| `backend-dotnet/src/AiCs.Infrastructure/Security/IEventPayloadProtector.cs` and `AesGcmEventPayloadProtector.cs` | Add event-ID-aware protection overloads for conversation payloads without changing the existing identity-event AAD encoding. |
 | `backend-dotnet/src/AiCs.Application/Conversations/` | Conversation/message requests, read models, repository/query/ID-generation contracts, and command/query services. |
 | `backend-dotnet/src/AiCs.Application/Conversations/IVisitorConversationLock.cs` | Contract for serializing visitor initialization across API instances. |
 | `backend-dotnet/src/AiCs.Infrastructure/Persistence/Migrations/0002_chat_http_core.sql` | Conversation/message projection tables and independent public ID sequences. |
@@ -232,6 +234,7 @@ Commit as `fix: scope ordered projections to owned streams`.
 **Interfaces:**
 - `ConversationAggregate` has `AggregateType == "conversation"`, `StreamId(long id) => $"conversation:{id}"`, an aggregate version, a pending-event collection, and `Restore(...)`.
 - Define `ConversationCreatedEvent`, `ConversationMetadataUpdatedEvent`, `ConversationContactUpdatedEvent`, `ConversationClosedEvent`, `ConversationMessageCreatedEvent`, and `ConversationMessagesReadEvent`, each with event-schema version `1`. Event metadata carries the conversation ID, aggregate version, event-schema version, event ID, and occurrence time; sensitive body data is represented only by the existing `ProtectedPayload`.
+- Allow callers to supply the event ID for each protected event before encrypting its payload; propagate that ID unchanged to the domain event. Unprotected events may continue to generate their own IDs.
 - Aggregate transitions return `Result<T>` and do not depend on Infrastructure, Npgsql, ASP.NET Core, or plaintext storage.
 
 - [ ] **Step 1: Write transition tests**
@@ -268,17 +271,25 @@ Commit as `feat: add conversation aggregate and events`.
 - Create: `backend-dotnet/src/AiCs.Infrastructure/Persistence/Migrations/0002_chat_http_core.sql`
 - Modify: `backend-dotnet/src/AiCs.Infrastructure/DependencyInjection.cs`
 - Modify: `backend-dotnet/src/AiCs.Api/Program.cs`
+- Modify: `backend-dotnet/src/AiCs.Domain/Conversations/ConversationAggregate.cs`
+- Modify: `backend-dotnet/src/AiCs.Domain/Conversations/Events/ConversationEvents.cs`
+- Modify: `backend-dotnet/src/AiCs.Domain/Conversations/Events/ConversationPayloads.cs`
+- Modify: `backend-dotnet/src/AiCs.Infrastructure/Security/IEventPayloadProtector.cs`
+- Modify: `backend-dotnet/src/AiCs.Infrastructure/Security/AesGcmEventPayloadProtector.cs`
+- Modify: `backend-dotnet/tests/AiCs.Domain.Tests/Conversations/ConversationAggregateTests.cs`
 - Create: `backend-dotnet/tests/AiCs.Infrastructure.IntegrationTests/ConversationIntegrationTestHost.cs`
 - Create: `backend-dotnet/tests/AiCs.Infrastructure.IntegrationTests/ConversationEventRepositoryTests.cs`
 
 **Interfaces:**
 - Implement the `IConversationEventRepository` and `IConversationIdGenerator` signatures in the cross-task interface section.
+- Preserve the existing protector methods and ciphertext/AAD behavior used by identity events. Add overloads accepting `Guid eventId` for conversation payloads; their UTF-8 AAD appends canonical `eventId.ToString("N")` to the existing aggregate type, aggregate ID, event type, and invariant aggregate version fields.
+- Pass caller-generated event IDs into all aggregate operations that create protected events, including the creation event and initial messages, so the exact ID is available before payload protection.
 - Allocate from `conversation_id_seq` and `message_id_seq`; never derive public message IDs from stream versions.
 - Rebuild and load use only the corresponding `conversation:<id>` stream and its validated contiguous versions. `ReadVisitorAccessTokenAsync` decrypts the original token from the protected creation event for Go-compatible resume responses; it never reads plaintext from a projection.
 
 - [ ] **Step 1: Add PostgreSQL tests for sequence allocation and key cleanup**
 
-Test independent monotonic conversation/message IDs; ensure IDs are positive; ensure a failed first append removes the newly created `aggregate_data_keys` row; ensure a successful first append retains a key under `aggregate_type='conversation'`; ensure the stream can be loaded and decrypted only with event ID, conversation ID, aggregate version, and event type as AAD; and ensure the original visitor token can be recovered from the protected creation event for resume without any plaintext projection column. Defer projection-barrier visibility assertions until the conversation projection is registered in Task 5.
+Test independent monotonic conversation/message IDs; ensure IDs are positive; ensure a failed first append removes the newly created `aggregate_data_keys` row; ensure a successful first append retains a key under `aggregate_type='conversation'`; ensure the stream can be loaded and decrypted only with event ID, conversation ID, aggregate version, and event type as AAD; ensure changing the event ID fails authentication; ensure legacy identity payloads remain decryptable through the original protector methods; and ensure the original visitor token can be recovered from the protected creation event for resume without any plaintext projection column. Defer projection-barrier visibility assertions until the conversation projection is registered in Task 5.
 
 - [ ] **Step 2: Run the new integration tests**
 
@@ -292,7 +303,7 @@ Create `conversations` and `messages` projection tables with the fields required
 
 - [ ] **Step 4: Implement repository encryption and append**
 
-Load only the requested stream; validate event type, stream ID, event ID, contiguous aggregate versions, and DEK presence before restoring the aggregate. On creation, create the DEK, protect each sensitive event payload with the existing `IEventPayloadProtector`, append with expected version, remove the DEK if the first append fails, and wait for the matching `ProjectionBarrier` version after successful append.
+Load only the requested stream; validate event type, stream ID, event ID, contiguous aggregate versions, and DEK presence before restoring the aggregate. On creation, create the DEK, protect each sensitive event payload with the event-ID-aware `IEventPayloadProtector` overload using the exact ID supplied to the aggregate, append with expected version, remove the DEK if the first append fails, and wait for the matching `ProjectionBarrier` version after successful append.
 
 - [ ] **Step 5: Register dependencies and event types**
 
