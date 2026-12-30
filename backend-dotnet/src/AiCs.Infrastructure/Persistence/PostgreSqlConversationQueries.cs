@@ -15,12 +15,15 @@ public sealed class PostgreSqlConversationQueries(NpgsqlDataSource db) : IConver
         RespectRequiredConstructorParameters = true
     };
 
-    private const string LastMessage = """
+    private const string LastMessageSelect = """
         LEFT JOIN LATERAL (
             SELECT id,content,message_type,sender_is_agent,is_read,read_at,created_at
-            FROM messages WHERE conversation_id=c.id ORDER BY created_at DESC,id DESC LIMIT 1
-        ) last_msg ON true
+            FROM messages WHERE conversation_id=c.id ORDER BY
         """;
+
+    // Go's batch queries use MAX(id); the detail query uses the newest timestamp.
+    private const string LastMessage = LastMessageSelect + " id DESC LIMIT 1) last_msg ON true";
+    private const string DetailLastMessage = LastMessageSelect + " created_at DESC,id DESC LIMIT 1) last_msg ON true";
 
     private const string Detail = """
         SELECT row_to_json(detail) FROM (
@@ -28,7 +31,7 @@ public sealed class PostgreSqlConversationQueries(NpgsqlDataSource db) : IConver
                 c.website,c.referrer,c.browser,c.os,c.language,c.ip_address,c.location,c.email,c.phone,
                 c.notes,c.unread_count,row_to_json(last_msg) AS last_message
             FROM conversations c
-        """ + "\n" + LastMessage;
+        """ + "\n" + DetailLastMessage;
 
     private const string Summary = """
         SELECT c.id,c.visitor_id,c.agent_id,c.status,c.created_at,c.updated_at,c.last_seen_at,
@@ -134,7 +137,7 @@ public sealed class PostgreSqlConversationQueries(NpgsqlDataSource db) : IConver
                 {Summary}
                 FROM conversations c
                 {LastMessage}
-                WHERE c.conversation_type='visitor' AND (@status='all' OR c.status=@status)
+                WHERE c.conversation_type='visitor' AND c.status<>'closed' AND (@status='all' OR c.status=@status)
                     AND (c.id::text LIKE @pattern OR c.visitor_id::text LIKE @pattern
                         OR EXISTS(SELECT 1 FROM messages WHERE conversation_id=c.id AND content ILIKE @pattern))
                 ORDER BY c.updated_at DESC,c.id DESC

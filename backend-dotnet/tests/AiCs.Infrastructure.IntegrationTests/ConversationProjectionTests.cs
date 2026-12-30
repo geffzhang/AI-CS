@@ -118,7 +118,9 @@ public sealed class ConversationProjectionTests(PostgreSqlFixture fixture)
             var version = aggregate.AggregateVersion + 1;
             var payload = await Protect(eid, version, ConversationMessageCreatedEvent.EventName,
                 new MessageCreatedPayload(mid, content, "/manual", "document", "manual.pdf", 12, "application/pdf"));
-            Assert.True(aggregate.CreateMessage(sender, sender != 0, type, eid, payload, now.AddSeconds(version)).IsSuccess);
+            // Clock skew: the agent's reply has a later timestamp but a smaller ID than the reopen message.
+            var sentAt = now.AddSeconds(sender == 42 ? 10 : version);
+            Assert.True(aggregate.CreateMessage(sender, sender != 0, type, eid, payload, sentAt).IsSuccess);
             return mid;
         }
 
@@ -138,7 +140,10 @@ public sealed class ConversationProjectionTests(PostgreSqlFixture fixture)
         var append = await repo.AppendAsync(aggregate, 0, default);
         Assert.True(append.IsSuccess, append.Error?.Message);
         Assert.Equal("closed", (await queries.DetailAsync(id)).Value.Status);
-        Assert.DoesNotContain((await queries.SearchAsync("hello", 42)).Value, x => x.Id == id);
+        foreach (var searchStatus in new[] { "open", "closed", "all" })
+        {
+            Assert.DoesNotContain((await queries.SearchAsync("hello", 42, searchStatus)).Value, x => x.Id == id);
+        }
         aggregate = (await repo.LoadAsync(id, default)).Value;
         var previous = aggregate.AggregateVersion;
         var reopened = await Message(0, "new question");
@@ -151,13 +156,13 @@ public sealed class ConversationProjectionTests(PostgreSqlFixture fixture)
         Assert.Equal("visitor@example.test", detail.Email);
         Assert.Equal(42, detail.AgentId);
         Assert.Equal(1, detail.UnreadCount);
-        Assert.Equal(reopened, detail.LastMessage?.Id);
+        Assert.Equal(agent, detail.LastMessage?.Id);
         Assert.Equal(id, (await queries.FindOpenAsync(9101)).Value?.Id);
         Assert.True((await queries.ValidateTokenAsync(id, token)).Value);
         Assert.False((await queries.ValidateTokenAsync(id, "invalid")).Value);
         Assert.Equal("conversation.not_found", (await queries.ValidateTokenAsync(long.MaxValue, token)).Error.Code);
         var messages = (await queries.MessagesAsync(id)).Value;
-        Assert.Equal([system, visitor, agent, reopened], messages.Select(m => m.Id));
+        Assert.Equal([system, visitor, reopened, agent], messages.Select(m => m.Id));
         Assert.True(messages[0].IsRead);
         Assert.Equal(now.AddSeconds(7), messages[1].ReadAt);
         Assert.Equal("manual.pdf", messages[1].FileName);
@@ -172,10 +177,14 @@ public sealed class ConversationProjectionTests(PostgreSqlFixture fixture)
         Assert.Equal(1, page.Page);
         Assert.Equal(50, page.PageSize);
         Assert.Equal(initialUnread + 1, page.TotalUnread);
-        Assert.True(Assert.Single(page.Items, x => x.Id == id).HasParticipated);
+        var summary = Assert.Single(page.Items, x => x.Id == id);
+        Assert.True(summary.HasParticipated);
+        Assert.Equal(reopened, summary.LastMessage?.Id);
         Assert.Equal(100, (await queries.ListAsync(42, pageSize: 101)).Value.PageSize);
         Assert.True((await queries.SearchAsync("", 42)).IsFailure);
-        Assert.False(Assert.Single((await queries.SearchAsync("HELLO", 43)).Value, x => x.Id == id).HasParticipated);
+        var match = Assert.Single((await queries.SearchAsync("HELLO", 43)).Value, x => x.Id == id);
+        Assert.False(match.HasParticipated);
+        Assert.Equal(reopened, match.LastMessage?.Id);
         Assert.Contains((await queries.SearchAsync("9101", 42)).Value, x => x.Id == id);
         await worker.RebuildStreamAsync(stream);
         Assert.Equal(detail, (await queries.DetailAsync(id)).Value);
