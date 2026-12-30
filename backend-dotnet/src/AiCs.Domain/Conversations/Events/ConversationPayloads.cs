@@ -34,4 +34,7 @@ public sealed record MessageCreatedPayload(
     long? FileSize,
     string? MimeType);
 
-public sealed record ConversationInitialMessage(string MessageType, ProtectedPayload ProtectedPayload);
+public sealed record ConversationInitialMessage(
+    Guid EventId,
+    string MessageType,
+    ProtectedPayload ProtectedPayload);

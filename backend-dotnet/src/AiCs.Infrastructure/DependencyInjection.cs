@@ -2,6 +2,7 @@ using Compendium.Adapters.PostgreSQL.DependencyInjection;
 using Compendium.Core.Domain.Primitives;
 using Compendium.Core.EventSourcing;
 using Compendium.Multitenancy;
+using AiCs.Application.Conversations;
 using AiCs.Application.Users;
 using AiCs.Infrastructure.Persistence;
 using AiCs.Infrastructure.Security;
@@ -70,6 +71,8 @@ public static class DependencyInjection
         services.AddSingleton<IEventPayloadProtector, AesGcmEventPayloadProtector>();
 
         services.AddSingleton<IOrderedProjection, UserProjectionApplier>();
+        services.AddSingleton<IConversationEventRepository, ConversationEventRepository>();
+        services.AddSingleton<IConversationIdGenerator, PostgreSqlConversationIdGenerator>();
         services.AddSingleton<IUserEventRepository, UserEventRepository>();
         services.AddSingleton<IUserQueries, PostgreSqlUserQueries>();
         services.AddSingleton<IUserIdGenerator, PostgreSqlUserIdGenerator>();

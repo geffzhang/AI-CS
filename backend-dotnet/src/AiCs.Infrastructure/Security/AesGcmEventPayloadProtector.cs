@@ -46,6 +46,46 @@ public sealed class AesGcmEventPayloadProtector : IEventPayloadProtector
             Convert.ToBase64String(tag));
     }
 
+    public ProtectedPayload Protect(
+        string aggregateType,
+        string aggregateId,
+        string eventType,
+        long aggregateVersion,
+        Guid eventId,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> dataKey)
+    {
+        ValidateContext(aggregateType, aggregateId, eventType);
+        if (eventId == Guid.Empty)
+        {
+            throw new ArgumentException("A non-empty event ID is required.", nameof(eventId));
+        }
+
+        if (dataKey.Length != DataKeySize)
+        {
+            throw new ArgumentException("A 256-bit data key is required.", nameof(dataKey));
+        }
+
+        var nonce = RandomNumberGenerator.GetBytes(NonceSize);
+        var ciphertext = new byte[plaintext.Length];
+        var tag = new byte[TagSize];
+        using (var aes = new AesGcm(dataKey, TagSize))
+        {
+            aes.Encrypt(nonce, plaintext, ciphertext, tag, CreateAssociatedData(
+                aggregateType,
+                aggregateId,
+                eventType,
+                aggregateVersion,
+                eventId));
+        }
+
+        return new ProtectedPayload(
+            CurrentVersion,
+            Convert.ToBase64String(nonce),
+            Convert.ToBase64String(ciphertext),
+            Convert.ToBase64String(tag));
+    }
+
     public Result<byte[]> Unprotect(
         string aggregateType,
         string aggregateId,
@@ -70,6 +110,49 @@ public sealed class AesGcmEventPayloadProtector : IEventPayloadProtector
                 "A protected payload is required."));
         }
 
+        return UnprotectWithAssociatedData(
+            payload,
+            dataKey,
+            CreateAssociatedData(aggregateType, aggregateId, eventType, aggregateVersion));
+    }
+
+    public Result<byte[]> Unprotect(
+        string aggregateType,
+        string aggregateId,
+        string eventType,
+        long aggregateVersion,
+        Guid eventId,
+        ProtectedPayload payload,
+        ReadOnlySpan<byte> dataKey)
+    {
+        if (string.IsNullOrWhiteSpace(aggregateType)
+            || string.IsNullOrWhiteSpace(aggregateId)
+            || string.IsNullOrWhiteSpace(eventType)
+            || eventId == Guid.Empty)
+        {
+            return Result.Failure<byte[]>(Error.Validation(
+                "event_payload.invalid_context",
+                "A non-empty aggregate type, aggregate ID, event type, and event ID are required."));
+        }
+
+        if (payload is null)
+        {
+            return Result.Failure<byte[]>(Error.Validation(
+                "event_payload.invalid_envelope",
+                "A protected payload is required."));
+        }
+
+        return UnprotectWithAssociatedData(
+            payload,
+            dataKey,
+            CreateAssociatedData(aggregateType, aggregateId, eventType, aggregateVersion, eventId));
+    }
+
+    private static Result<byte[]> UnprotectWithAssociatedData(
+        ProtectedPayload payload,
+        ReadOnlySpan<byte> dataKey,
+        ReadOnlySpan<byte> associatedData)
+    {
         if (payload.Version != CurrentVersion)
         {
             return Result.Failure<byte[]>(Error.Failure(
@@ -112,7 +195,7 @@ public sealed class AesGcmEventPayloadProtector : IEventPayloadProtector
                 ciphertext,
                 tag,
                 plaintext,
-                CreateAssociatedData(aggregateType, aggregateId, eventType, aggregateVersion));
+                associatedData);
             return Result.Success(plaintext);
         }
         catch (CryptographicException)
@@ -137,6 +220,23 @@ public sealed class AesGcmEventPayloadProtector : IEventPayloadProtector
             eventType,
             ":",
             aggregateVersion.ToString(CultureInfo.InvariantCulture)));
+
+    private static byte[] CreateAssociatedData(
+        string aggregateType,
+        string aggregateId,
+        string eventType,
+        long aggregateVersion,
+        Guid eventId) =>
+        Encoding.UTF8.GetBytes(string.Concat(
+            aggregateType,
+            ":",
+            aggregateId,
+            ":",
+            eventType,
+            ":",
+            aggregateVersion.ToString(CultureInfo.InvariantCulture),
+            ":",
+            eventId.ToString("N")));
 
     private static void ValidateContext(string aggregateType, string aggregateId, string eventType)
     {

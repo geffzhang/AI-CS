@@ -1,0 +1,367 @@
+using AiCs.Application.Conversations;
+using AiCs.Domain.Conversations;
+using AiCs.Domain.Conversations.Events;
+using AiCs.Domain.Users.Events;
+using AiCs.Infrastructure.Persistence;
+using AiCs.Infrastructure.Security;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace AiCs.Infrastructure.IntegrationTests;
+
+[Collection(PostgreSqlTestCollection.Name)]
+public sealed class ConversationEventRepositoryTests(PostgreSqlFixture fixture)
+{
+    private static readonly DateTimeOffset Now =
+        new(2026, 12, 30, 3, 0, 0, TimeSpan.Zero);
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    [Fact]
+    public async Task ConversationAndMessageIdsUseIndependentPositiveSequences()
+    {
+        await using var host = await ConversationIntegrationTestHost.StartAsync(fixture.ConnectionString);
+        var generator = host.Services.GetRequiredService<IConversationIdGenerator>();
+
+        var conversationOne = await generator.NextConversationIdAsync(CancellationToken.None);
+        var conversationTwo = await generator.NextConversationIdAsync(CancellationToken.None);
+        var messageOne = await generator.NextMessageIdAsync(CancellationToken.None);
+        var conversationThree = await generator.NextConversationIdAsync(CancellationToken.None);
+        var messageTwo = await generator.NextMessageIdAsync(CancellationToken.None);
+
+        Assert.True(conversationOne.IsSuccess, conversationOne.Error?.Message);
+        Assert.True(conversationTwo.IsSuccess, conversationTwo.Error?.Message);
+        Assert.True(messageOne.IsSuccess, messageOne.Error?.Message);
+        Assert.True(conversationThree.IsSuccess, conversationThree.Error?.Message);
+        Assert.True(messageTwo.IsSuccess, messageTwo.Error?.Message);
+        Assert.True(conversationOne.Value > 0);
+        Assert.Equal(conversationOne.Value + 1, conversationTwo.Value);
+        Assert.Equal(conversationTwo.Value + 1, conversationThree.Value);
+        Assert.True(messageOne.Value > 0);
+        Assert.Equal(messageOne.Value + 1, messageTwo.Value);
+    }
+
+    [Fact]
+    public async Task FailedFirstAppendRemovesTheNewConversationDataKey()
+    {
+        await using var host = await ConversationIntegrationTestHost.StartAsync(
+            fixture.ConnectionString,
+            failFirstAppend: true);
+        var generator = host.Services.GetRequiredService<IConversationIdGenerator>();
+        var repository = host.Services.GetRequiredService<IConversationEventRepository>();
+        var id = await generator.NextConversationIdAsync(CancellationToken.None);
+        Assert.True(id.IsSuccess, id.Error?.Message);
+        host.AllowConversationForProjection(id.Value);
+
+        var aggregate = await CreateNewAggregateAsync(repository, id.Value, "synthetic-visitor-token");
+        var append = await repository.AppendAsync(aggregate, 0, CancellationToken.None);
+
+        Assert.True(append.IsFailure);
+        Assert.Equal(0, await ReadConversationDataKeyCountAsync(host, id.Value));
+    }
+
+    [Fact]
+    public async Task FailedCompetingCreationKeepsKeyForTheCommittedConversation()
+    {
+        await using var host = await ConversationIntegrationTestHost.StartAsync(fixture.ConnectionString);
+        var generator = host.Services.GetRequiredService<IConversationIdGenerator>();
+        var repository = host.Services.GetRequiredService<IConversationEventRepository>();
+        var id = await generator.NextConversationIdAsync(CancellationToken.None);
+        Assert.True(id.IsSuccess, id.Error?.Message);
+        host.AllowConversationForProjection(id.Value);
+
+        var winner = await CreateNewAggregateAsync(repository, id.Value, "synthetic-winner-token");
+        var winnerAppend = await repository.AppendAsync(winner, 0, CancellationToken.None);
+        Assert.True(winnerAppend.IsSuccess, winnerAppend.Error?.Message);
+
+        var competing = await CreateNewAggregateAsync(repository, id.Value, "synthetic-competing-token");
+        var competingAppend = await repository.AppendAsync(competing, 0, CancellationToken.None);
+
+        Assert.True(competingAppend.IsFailure);
+        Assert.Equal(1, await ReadConversationDataKeyCountAsync(host, id.Value));
+        var loaded = await repository.LoadAsync(id.Value, CancellationToken.None);
+        Assert.True(loaded.IsSuccess, loaded.Error?.Message);
+        var winnerToken = await repository.ReadVisitorAccessTokenAsync(id.Value, CancellationToken.None);
+        Assert.True(winnerToken.IsSuccess, winnerToken.Error?.Message);
+        Assert.Equal("synthetic-winner-token", winnerToken.Value);
+    }
+
+    [Fact]
+    public async Task ProtectingNonCreationPayloadDoesNotCreateAnOrphanConversationKey()
+    {
+        await using var host = await ConversationIntegrationTestHost.StartAsync(fixture.ConnectionString);
+        var generator = host.Services.GetRequiredService<IConversationIdGenerator>();
+        var repository = host.Services.GetRequiredService<IConversationEventRepository>();
+        var id = await generator.NextConversationIdAsync(CancellationToken.None);
+        Assert.True(id.IsSuccess, id.Error?.Message);
+
+        var protectedPayload = await ProtectMessageAsync(repository, id.Value, Guid.NewGuid(), "first");
+
+        Assert.True(protectedPayload.IsFailure);
+        Assert.Equal(0, await ReadConversationDataKeyCountAsync(host, id.Value));
+    }
+
+    [Fact]
+    public async Task SuccessfulAppendKeepsKeyAndRecoversVisitorTokenOnlyFromProtectedEvent()
+    {
+        await using var host = await ConversationIntegrationTestHost.StartAsync(fixture.ConnectionString);
+        var generator = host.Services.GetRequiredService<IConversationIdGenerator>();
+        var repository = host.Services.GetRequiredService<IConversationEventRepository>();
+        var id = await generator.NextConversationIdAsync(CancellationToken.None);
+        Assert.True(id.IsSuccess, id.Error?.Message);
+        host.AllowConversationForProjection(id.Value);
+
+        var aggregate = await CreateNewAggregateAsync(repository, id.Value, "synthetic-visitor-token");
+        var append = await repository.AppendAsync(aggregate, 0, CancellationToken.None);
+
+        Assert.True(append.IsSuccess, append.Error?.Message);
+        Assert.Equal(1, await ReadConversationDataKeyCountAsync(host, id.Value));
+
+        var loaded = await repository.LoadAsync(id.Value, CancellationToken.None);
+        Assert.True(loaded.IsSuccess, loaded.Error?.Message);
+        Assert.Equal(id.Value, loaded.Value.Id);
+        Assert.Equal(1, loaded.Value.AggregateVersion);
+
+        var token = await repository.ReadVisitorAccessTokenAsync(id.Value, CancellationToken.None);
+        Assert.True(token.IsSuccess, token.Error?.Message);
+        Assert.Equal("synthetic-visitor-token", token.Value);
+        Assert.Equal(0, await ReadPlaintextTokenColumnCountAsync(host));
+    }
+
+    [Fact]
+    public async Task StaleConversationAppendReturnsFailure()
+    {
+        await using var host = await ConversationIntegrationTestHost.StartAsync(fixture.ConnectionString);
+        var generator = host.Services.GetRequiredService<IConversationIdGenerator>();
+        var repository = host.Services.GetRequiredService<IConversationEventRepository>();
+        var id = await generator.NextConversationIdAsync(CancellationToken.None);
+        Assert.True(id.IsSuccess, id.Error?.Message);
+        host.AllowConversationForProjection(id.Value);
+
+        var created = await CreateNewAggregateAsync(repository, id.Value, "synthetic-visitor-token");
+        var firstAppend = await repository.AppendAsync(created, 0, CancellationToken.None);
+        Assert.True(firstAppend.IsSuccess, firstAppend.Error?.Message);
+
+        var firstLoaded = await repository.LoadAsync(id.Value, CancellationToken.None);
+        var secondLoaded = await repository.LoadAsync(id.Value, CancellationToken.None);
+        Assert.True(firstLoaded.IsSuccess, firstLoaded.Error?.Message);
+        Assert.True(secondLoaded.IsSuccess, secondLoaded.Error?.Message);
+
+        var firstUpdateId = Guid.NewGuid();
+        var secondUpdateId = Guid.NewGuid();
+        var firstPayload = await ProtectMessageAsync(repository, id.Value, firstUpdateId, "first");
+        var secondPayload = await ProtectMessageAsync(repository, id.Value, secondUpdateId, "second");
+        Assert.True(firstPayload.IsSuccess, firstPayload.Error?.Message);
+        Assert.True(secondPayload.IsSuccess, secondPayload.Error?.Message);
+
+        var firstChange = firstLoaded.Value.CreateMessage(
+            0,
+            false,
+            ConversationAggregate.UserMessageType,
+            firstUpdateId,
+            firstPayload.Value,
+            Now.AddMinutes(1));
+        var secondChange = secondLoaded.Value.CreateMessage(
+            0,
+            false,
+            ConversationAggregate.UserMessageType,
+            secondUpdateId,
+            secondPayload.Value,
+            Now.AddMinutes(2));
+        Assert.True(firstChange.IsSuccess, firstChange.Error?.Message);
+        Assert.True(secondChange.IsSuccess, secondChange.Error?.Message);
+
+        var firstUpdate = await repository.AppendAsync(firstLoaded.Value, 1, CancellationToken.None);
+        var staleUpdate = await repository.AppendAsync(secondLoaded.Value, 1, CancellationToken.None);
+
+        Assert.True(firstUpdate.IsSuccess, firstUpdate.Error?.Message);
+        Assert.True(staleUpdate.IsFailure);
+    }
+
+    [Fact]
+    public void EventIdConversationIdVersionAndTypeAreAuthenticatedAsAssociatedData()
+    {
+        var protector = new AesGcmEventPayloadProtector();
+        var key = RandomNumberGenerator.GetBytes(32);
+        var plaintext = Encoding.UTF8.GetBytes("synthetic-protected-payload");
+        var eventId = Guid.NewGuid();
+        const string aggregateId = "42";
+        const string eventType = ConversationCreatedEvent.EventName;
+        const long aggregateVersion = 1;
+
+        try
+        {
+            var payload = protector.Protect(
+                ConversationAggregate.AggregateType,
+                aggregateId,
+                eventType,
+                aggregateVersion,
+                eventId,
+                plaintext,
+                key);
+            var recovered = protector.Unprotect(
+                ConversationAggregate.AggregateType,
+                aggregateId,
+                eventType,
+                aggregateVersion,
+                eventId,
+                payload,
+                key);
+
+            Assert.True(recovered.IsSuccess, recovered.Error?.Message);
+            Assert.Equal(plaintext, recovered.Value);
+            Assert.True(protector.Unprotect(
+                ConversationAggregate.AggregateType,
+                aggregateId,
+                eventType,
+                aggregateVersion,
+                Guid.NewGuid(),
+                payload,
+                key).IsFailure);
+            Assert.True(protector.Unprotect(
+                ConversationAggregate.AggregateType,
+                "43",
+                eventType,
+                aggregateVersion,
+                eventId,
+                payload,
+                key).IsFailure);
+            Assert.True(protector.Unprotect(
+                ConversationAggregate.AggregateType,
+                aggregateId,
+                eventType,
+                aggregateVersion + 1,
+                eventId,
+                payload,
+                key).IsFailure);
+            Assert.True(protector.Unprotect(
+                ConversationAggregate.AggregateType,
+                aggregateId,
+                "conversation.metadata_updated",
+                aggregateVersion,
+                eventId,
+                payload,
+                key).IsFailure);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            CryptographicOperations.ZeroMemory(plaintext);
+        }
+    }
+
+    [Fact]
+    public void OriginalProtectorMethodsStillRoundTripIdentityPayloads()
+    {
+        var protector = new AesGcmEventPayloadProtector();
+        var key = RandomNumberGenerator.GetBytes(32);
+        var plaintext = Encoding.UTF8.GetBytes("synthetic-identity-payload");
+
+        try
+        {
+            var payload = protector.Protect(
+                "user",
+                "42",
+                "user.created",
+                1,
+                plaintext,
+                key);
+            var recovered = protector.Unprotect(
+                "user",
+                "42",
+                "user.created",
+                1,
+                payload,
+                key);
+
+            Assert.True(recovered.IsSuccess, recovered.Error?.Message);
+            Assert.Equal(plaintext, recovered.Value);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            CryptographicOperations.ZeroMemory(plaintext);
+        }
+    }
+
+    private static async Task<ConversationAggregate> CreateNewAggregateAsync(
+        IConversationEventRepository repository,
+        long conversationId,
+        string accessToken)
+    {
+        var eventId = Guid.NewGuid();
+        var payload = await repository.ProtectPayloadAsync(
+            conversationId,
+            eventId,
+            1,
+            ConversationCreatedEvent.EventName,
+            JsonSerializer.SerializeToUtf8Bytes(
+                new ConversationCreatedPayload(7, accessToken, null, null, null, null, null, null, null, null),
+                JsonOptions),
+            CancellationToken.None);
+        Assert.True(payload.IsSuccess, payload.Error?.Message);
+
+        var aggregate = ConversationAggregate.Create(
+            conversationId,
+            null,
+            Now,
+            eventId,
+            payload.Value);
+        Assert.True(aggregate.IsSuccess, aggregate.Error?.Message);
+        return aggregate.Value;
+    }
+
+    private static Task<Compendium.Core.Results.Result<ProtectedPayload>> ProtectMessageAsync(
+        IConversationEventRepository repository,
+        long conversationId,
+        Guid eventId,
+        string content) =>
+        repository.ProtectPayloadAsync(
+            conversationId,
+            eventId,
+            2,
+            ConversationMessageCreatedEvent.EventName,
+            JsonSerializer.SerializeToUtf8Bytes(
+                new MessageCreatedPayload(content, null, null, null, null, null),
+                JsonOptions),
+            CancellationToken.None);
+
+    private static async Task<long> ReadConversationDataKeyCountAsync(
+        ConversationIntegrationTestHost host,
+        long conversationId)
+    {
+        await using var connection = await host.Services.GetRequiredService<NpgsqlDataSource>()
+            .OpenConnectionAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT count(*)
+            FROM aggregate_data_keys
+            WHERE aggregate_type = 'conversation' AND aggregate_id = @aggregateId
+            """,
+            connection);
+        command.Parameters.AddWithValue(
+            "aggregateId",
+            conversationId.ToString(CultureInfo.InvariantCulture));
+        return (long)(await command.ExecuteScalarAsync())!;
+    }
+
+    private static async Task<long> ReadPlaintextTokenColumnCountAsync(ConversationIntegrationTestHost host)
+    {
+        await using var connection = await host.Services.GetRequiredService<NpgsqlDataSource>()
+            .OpenConnectionAsync();
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT count(*)
+            FROM information_schema.columns
+            WHERE table_schema = current_schema()
+                AND table_name = 'conversations'
+                AND column_name ILIKE '%token%'
+                AND column_name NOT ILIKE '%hash%'
+            """,
+            connection);
+        return (long)(await command.ExecuteScalarAsync())!;
+    }
+}

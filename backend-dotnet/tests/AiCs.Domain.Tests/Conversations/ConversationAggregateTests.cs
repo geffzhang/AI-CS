@@ -9,6 +9,10 @@ public sealed class ConversationAggregateTests
     private static readonly DateTimeOffset Now =
         new(2026, 12, 30, 2, 0, 0, TimeSpan.Zero);
 
+    private static readonly Guid CreatedEventId = Guid.Parse("a6fe70b5-1271-422b-b923-9176062487b5");
+    private static readonly Guid InitialMessageOneId = Guid.Parse("2992a61b-a223-4e50-ae34-68f7627ebbb6");
+    private static readonly Guid InitialMessageTwoId = Guid.Parse("a0ec3031-aec3-4c0d-8947-dfa969027d12");
+
     [Theory]
     [InlineData(0)]
     [InlineData(-1)]
@@ -18,6 +22,7 @@ public sealed class ConversationAggregateTests
             id,
             chatMode: null,
             Now,
+            CreatedEventId,
             Payload,
             InitialMessages);
 
@@ -31,6 +36,7 @@ public sealed class ConversationAggregateTests
             42,
             chatMode: null,
             Now,
+            CreatedEventId,
             Payload,
             InitialMessages);
 
@@ -42,16 +48,18 @@ public sealed class ConversationAggregateTests
         Assert.Equal(3, conversation.AggregateVersion);
         Assert.Collection(
             conversation.PendingEvents,
-            item => Assert.IsType<ConversationCreatedEvent>(item),
+            item => Assert.Equal(CreatedEventId, Assert.IsType<ConversationCreatedEvent>(item).EventId),
             item =>
             {
                 var message = Assert.IsType<ConversationMessageCreatedEvent>(item);
+                Assert.Equal(InitialMessageOneId, message.EventId);
                 Assert.Equal("system_message", message.MessageType);
                 Assert.Equal(Payload, message.ProtectedPayload);
             },
             item =>
             {
                 var message = Assert.IsType<ConversationMessageCreatedEvent>(item);
+                Assert.Equal(InitialMessageTwoId, message.EventId);
                 Assert.Equal("system_message", message.MessageType);
                 Assert.Equal(Payload, message.ProtectedPayload);
             });
@@ -64,7 +72,8 @@ public sealed class ConversationAggregateTests
 
         var absent = conversation.UpdateContact(
             [],
-            protectedPayload: null,
+            Guid.Empty,
+            null,
             Now.AddMinutes(1));
 
         Assert.True(absent.IsSuccess, absent.Error?.Message);
@@ -73,12 +82,14 @@ public sealed class ConversationAggregateTests
 
         var suppliedEmptyEmail = conversation.UpdateContact(
             [ConversationContactField.Email],
+            InitialMessageOneId,
             Payload,
             Now.AddMinutes(2));
 
         Assert.True(suppliedEmptyEmail.IsSuccess, suppliedEmptyEmail.Error?.Message);
         var updated = Assert.IsType<ConversationContactUpdatedEvent>(Assert.Single(suppliedEmptyEmail.Value));
         Assert.Equal(["email"], updated.UpdatedFields);
+        Assert.Equal(InitialMessageOneId, updated.EventId);
         Assert.Equal(Payload, updated.ProtectedPayload);
     }
 
@@ -93,6 +104,7 @@ public sealed class ConversationAggregateTests
             senderId: 7,
             senderIsAgent: true,
             messageType: "user_message",
+            eventId: InitialMessageOneId,
             protectedPayload: Payload,
             occurredOn: Now.AddMinutes(2));
 
@@ -111,12 +123,13 @@ public sealed class ConversationAggregateTests
             senderId: 0,
             senderIsAgent: false,
             messageType: "user_message",
+            eventId: InitialMessageOneId,
             protectedPayload: Payload,
             occurredOn: Now.AddMinutes(2));
 
         Assert.True(result.IsSuccess, result.Error?.Message);
         Assert.Equal("open", conversation.State.Status);
-        Assert.IsType<ConversationMessageCreatedEvent>(Assert.Single(result.Value));
+        Assert.Equal(InitialMessageOneId, Assert.IsType<ConversationMessageCreatedEvent>(Assert.Single(result.Value)).EventId);
     }
 
     [Fact]
@@ -128,6 +141,7 @@ public sealed class ConversationAggregateTests
             senderId: 7,
             senderIsAgent: true,
             messageType: "user_message",
+            eventId: InitialMessageOneId,
             protectedPayload: Payload,
             occurredOn: Now.AddMinutes(1));
 
@@ -145,6 +159,7 @@ public sealed class ConversationAggregateTests
             senderId: 0,
             senderIsAgent: false,
             messageType: "private message body",
+            eventId: InitialMessageOneId,
             protectedPayload: Payload,
             occurredOn: Now.AddMinutes(1));
 
@@ -216,6 +231,40 @@ public sealed class ConversationAggregateTests
     }
 
     [Fact]
+    public void PayloadEventsUseCallerSuppliedEventIds()
+    {
+        var conversation = CreateConversation();
+        var metadataEventId = Guid.Parse("aa0bd450-bebb-46c4-a974-6c55f29f674b");
+        var contactEventId = Guid.Parse("3a641ce6-6b46-4ee4-b8ed-68074591f93f");
+        var messageEventId = Guid.Parse("c995ee9b-c533-4306-9219-4c6fc31d2165");
+
+        var metadata = conversation.UpdateMetadata(
+            [ConversationMetadataField.Website],
+            metadataEventId,
+            Payload,
+            Now.AddMinutes(1));
+        var contact = conversation.UpdateContact(
+            [ConversationContactField.Email],
+            contactEventId,
+            Payload,
+            Now.AddMinutes(2));
+        var message = conversation.CreateMessage(
+            senderId: 0,
+            senderIsAgent: false,
+            messageType: "user_message",
+            eventId: messageEventId,
+            protectedPayload: Payload,
+            occurredOn: Now.AddMinutes(3));
+
+        Assert.True(metadata.IsSuccess, metadata.Error?.Message);
+        Assert.True(contact.IsSuccess, contact.Error?.Message);
+        Assert.True(message.IsSuccess, message.Error?.Message);
+        Assert.Equal(metadataEventId, Assert.IsType<ConversationMetadataUpdatedEvent>(Assert.Single(metadata.Value)).EventId);
+        Assert.Equal(contactEventId, Assert.IsType<ConversationContactUpdatedEvent>(Assert.Single(contact.Value)).EventId);
+        Assert.Equal(messageEventId, Assert.IsType<ConversationMessageCreatedEvent>(Assert.Single(message.Value)).EventId);
+    }
+
+    [Fact]
     public void EventPropertiesKeepSensitiveValuesInsideProtectedPayload()
     {
         var conversation = CreateConversation();
@@ -265,6 +314,7 @@ public sealed class ConversationAggregateTests
             42,
             "human",
             Now,
+            CreatedEventId,
             Payload,
             InitialMessages);
 
@@ -274,8 +324,8 @@ public sealed class ConversationAggregateTests
 
     private static IReadOnlyList<ConversationInitialMessage> InitialMessages =>
     [
-        new("system_message", Payload),
-        new("system_message", Payload)
+        new(InitialMessageOneId, "system_message", Payload),
+        new(InitialMessageTwoId, "system_message", Payload)
     ];
 
     private static ProtectedPayload Payload => new(1, "nonce", "ciphertext", "tag");

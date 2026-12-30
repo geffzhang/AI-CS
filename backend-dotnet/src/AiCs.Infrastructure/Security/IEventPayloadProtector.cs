@@ -13,11 +13,29 @@ public interface IEventPayloadProtector
         ReadOnlySpan<byte> plaintext,
         ReadOnlySpan<byte> dataKey);
 
+    ProtectedPayload Protect(
+        string aggregateType,
+        string aggregateId,
+        string eventType,
+        long aggregateVersion,
+        Guid eventId,
+        ReadOnlySpan<byte> plaintext,
+        ReadOnlySpan<byte> dataKey);
+
     Result<byte[]> Unprotect(
         string aggregateType,
         string aggregateId,
         string eventType,
         long aggregateVersion,
+        ProtectedPayload payload,
+        ReadOnlySpan<byte> dataKey);
+
+    Result<byte[]> Unprotect(
+        string aggregateType,
+        string aggregateId,
+        string eventType,
+        long aggregateVersion,
+        Guid eventId,
         ProtectedPayload payload,
         ReadOnlySpan<byte> dataKey);
 }

@@ -7,6 +7,22 @@ namespace AiCs.Domain.Conversations.Events;
 public abstract class ConversationDomainEvent : DomainEventBase
 {
     protected ConversationDomainEvent(
+        Guid eventId,
+        long conversationId,
+        long aggregateVersion,
+        DateTimeOffset occurredOn)
+        : base(
+            eventId,
+            ConversationAggregate.StreamId(conversationId),
+            ConversationAggregate.AggregateType,
+            occurredOn,
+            aggregateVersion,
+            1)
+    {
+        ConversationId = conversationId;
+    }
+
+    protected ConversationDomainEvent(
         long conversationId,
         long aggregateVersion,
         DateTimeOffset occurredOn)
@@ -42,12 +58,13 @@ public sealed class ConversationCreatedEvent : ConversationDomainEvent
     public const string EventName = "conversation.created";
 
     public ConversationCreatedEvent(
+        Guid eventId,
         long conversationId,
         long aggregateVersion,
         DateTimeOffset occurredOn,
         string chatMode,
         ProtectedPayload protectedPayload)
-        : base(conversationId, aggregateVersion, occurredOn)
+        : base(eventId, conversationId, aggregateVersion, occurredOn)
     {
         ChatMode = chatMode;
         ProtectedPayload = protectedPayload;
@@ -80,12 +97,13 @@ public sealed class ConversationMetadataUpdatedEvent : ConversationDomainEvent
     public const string EventName = "conversation.metadata_updated";
 
     public ConversationMetadataUpdatedEvent(
+        Guid eventId,
         long conversationId,
         long aggregateVersion,
         DateTimeOffset occurredOn,
         IReadOnlyList<string> updatedFields,
         ProtectedPayload protectedPayload)
-        : base(conversationId, aggregateVersion, occurredOn)
+        : base(eventId, conversationId, aggregateVersion, occurredOn)
     {
         UpdatedFields = updatedFields.ToArray();
         ProtectedPayload = protectedPayload;
@@ -118,12 +136,13 @@ public sealed class ConversationContactUpdatedEvent : ConversationDomainEvent
     public const string EventName = "conversation.contact_updated";
 
     public ConversationContactUpdatedEvent(
+        Guid eventId,
         long conversationId,
         long aggregateVersion,
         DateTimeOffset occurredOn,
         IReadOnlyList<string> updatedFields,
         ProtectedPayload protectedPayload)
-        : base(conversationId, aggregateVersion, occurredOn)
+        : base(eventId, conversationId, aggregateVersion, occurredOn)
     {
         UpdatedFields = updatedFields.ToArray();
         ProtectedPayload = protectedPayload;
@@ -179,6 +198,7 @@ public sealed class ConversationMessageCreatedEvent : ConversationDomainEvent
     public const string EventName = "conversation.message_created";
 
     public ConversationMessageCreatedEvent(
+        Guid eventId,
         long conversationId,
         long aggregateVersion,
         DateTimeOffset occurredOn,
@@ -186,7 +206,7 @@ public sealed class ConversationMessageCreatedEvent : ConversationDomainEvent
         bool senderIsAgent,
         string messageType,
         ProtectedPayload protectedPayload)
-        : base(conversationId, aggregateVersion, occurredOn)
+        : base(eventId, conversationId, aggregateVersion, occurredOn)
     {
         SenderId = senderId;
         SenderIsAgent = senderIsAgent;

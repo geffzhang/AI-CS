@@ -43,6 +43,7 @@ public sealed class ConversationAggregate
         long id,
         string? chatMode,
         DateTimeOffset occurredOn,
+        Guid eventId,
         ProtectedPayload protectedPayload,
         IReadOnlyList<ConversationInitialMessage>? initialMessages = null)
     {
@@ -60,6 +61,13 @@ public sealed class ConversationAggregate
                 "A protected conversation payload is required."));
         }
 
+        if (eventId == Guid.Empty)
+        {
+            return Result.Failure<ConversationAggregate>(Error.Validation(
+                "conversation.create.event_id_invalid",
+                "A non-empty creation event ID is required."));
+        }
+
         var resolvedChatMode = string.IsNullOrEmpty(chatMode) ? HumanChatMode : chatMode;
         if (resolvedChatMode is not (HumanChatMode or AiChatMode))
         {
@@ -71,6 +79,7 @@ public sealed class ConversationAggregate
         if (initialMessages is not null
             && initialMessages.Any(message =>
                 message is null
+                || message.EventId == Guid.Empty
                 || !IsValidMessageType(message.MessageType)
                 || message.ProtectedPayload is null))
         {
@@ -81,6 +90,7 @@ public sealed class ConversationAggregate
 
         var conversation = new ConversationAggregate(id, resolvedChatMode, occurredOn);
         conversation.AddEvent(new ConversationCreatedEvent(
+            eventId,
             id,
             1,
             occurredOn,
@@ -92,6 +102,7 @@ public sealed class ConversationAggregate
             foreach (var message in initialMessages)
             {
                 conversation.AddEvent(new ConversationMessageCreatedEvent(
+                    message.EventId,
                     id,
                     checked(conversation.AggregateVersion + 1),
                     occurredOn,
@@ -135,6 +146,7 @@ public sealed class ConversationAggregate
 
     public Result<IReadOnlyList<DomainEventBase>> UpdateMetadata(
         IReadOnlyCollection<ConversationMetadataField>? updatedFields,
+        Guid eventId,
         ProtectedPayload? protectedPayload,
         DateTimeOffset occurredOn)
     {
@@ -159,7 +171,15 @@ public sealed class ConversationAggregate
                 "A protected metadata payload is required."));
         }
 
+        if (eventId == Guid.Empty)
+        {
+            return Result.Failure<IReadOnlyList<DomainEventBase>>(Error.Validation(
+                "conversation.metadata.event_id_invalid",
+                "A non-empty metadata event ID is required."));
+        }
+
         AddEvent(new ConversationMetadataUpdatedEvent(
+            eventId,
             Id,
             checked(AggregateVersion + 1),
             occurredOn,
@@ -170,6 +190,7 @@ public sealed class ConversationAggregate
 
     public Result<IReadOnlyList<DomainEventBase>> UpdateContact(
         IReadOnlyCollection<ConversationContactField>? updatedFields,
+        Guid eventId,
         ProtectedPayload? protectedPayload,
         DateTimeOffset occurredOn)
     {
@@ -194,7 +215,15 @@ public sealed class ConversationAggregate
                 "A protected contact payload is required."));
         }
 
+        if (eventId == Guid.Empty)
+        {
+            return Result.Failure<IReadOnlyList<DomainEventBase>>(Error.Validation(
+                "conversation.contact.event_id_invalid",
+                "A non-empty contact event ID is required."));
+        }
+
         AddEvent(new ConversationContactUpdatedEvent(
+            eventId,
             Id,
             checked(AggregateVersion + 1),
             occurredOn,
@@ -218,6 +247,7 @@ public sealed class ConversationAggregate
         long senderId,
         bool senderIsAgent,
         string messageType,
+        Guid eventId,
         ProtectedPayload protectedPayload,
         DateTimeOffset occurredOn)
     {
@@ -242,6 +272,13 @@ public sealed class ConversationAggregate
                 "A protected message payload is required."));
         }
 
+        if (eventId == Guid.Empty)
+        {
+            return Result.Failure<IReadOnlyList<DomainEventBase>>(Error.Validation(
+                "conversation.message.event_id_invalid",
+                "A non-empty message event ID is required."));
+        }
+
         if (State.Status == ClosedStatus && senderIsAgent)
         {
             return Result.Failure<IReadOnlyList<DomainEventBase>>(Error.Failure(
@@ -250,6 +287,7 @@ public sealed class ConversationAggregate
         }
 
         AddEvent(new ConversationMessageCreatedEvent(
+            eventId,
             Id,
             checked(AggregateVersion + 1),
             occurredOn,
@@ -304,6 +342,7 @@ public sealed class ConversationAggregate
             || conversationEvent.ConversationId != Id
             || conversationEvent.AggregateId != StreamId(Id)
             || conversationEvent.AggregateType != AggregateType
+            || conversationEvent.EventId == Guid.Empty
             || conversationEvent.EventVersion != 1
             || conversationEvent.AggregateVersion != checked(AggregateVersion + 1))
         {

@@ -1,5 +1,6 @@
 using AiCs.Domain.Users;
 using AiCs.Domain.Users.Events;
+using AiCs.Domain.Conversations.Events;
 using AiCs.Api.Authentication;
 using AiCs.Api.Authorization;
 using AiCs.Api.Configuration;
@@ -27,7 +28,13 @@ builder.Services.AddAiCsInfrastructure(
     typeof(UserCreatedEvent),
     typeof(UserProfileUpdatedEvent),
     typeof(UserPasswordChangedEvent),
-    typeof(UserErasedEvent));
+    typeof(UserErasedEvent),
+    typeof(ConversationCreatedEvent),
+    typeof(ConversationMetadataUpdatedEvent),
+    typeof(ConversationContactUpdatedEvent),
+    typeof(ConversationClosedEvent),
+    typeof(ConversationMessageCreatedEvent),
+    typeof(ConversationMessagesReadEvent));
 builder.Services.AddSingleton(provider => new AgentTokenService(
     TimeProvider.System,
     provider.GetRequiredService<EncryptionKeyOptions>().HmacKey));
@@ -57,6 +64,8 @@ builder.Services.AddControllers(options =>
 var app = builder.Build();
 _ = app.Services.GetRequiredService<EncryptionKeyOptions>();
 await app.Services.GetRequiredService<DatabaseInitializer>().InitializeAsync();
+var projectionWorker = app.Services.GetRequiredService<OrderedProjectionWorker>();
+await projectionWorker.RecoverAllStreamsAsync();
 var eventStore = app.Services.GetRequiredService<IEventStore>();
 var identityVersion = await eventStore.GetVersionAsync(UserAggregate.IdentityStreamId);
 if (identityVersion.IsFailure)
@@ -65,8 +74,6 @@ if (identityVersion.IsFailure)
         $"Could not read the identity stream before serving requests: {identityVersion.Error.Message}");
 }
 
-var projectionWorker = app.Services.GetRequiredService<OrderedProjectionWorker>();
-await projectionWorker.RecoverStreamAsync(UserAggregate.IdentityStreamId);
 var identityBarrier = await app.Services.GetRequiredService<ProjectionBarrier>()
     .WaitAsync(UserAggregate.IdentityStreamId, identityVersion.Value, CancellationToken.None);
 if (identityBarrier.IsFailure)
