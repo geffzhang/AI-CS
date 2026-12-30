@@ -90,6 +90,82 @@ public sealed class ConversationEventRepositoryTests(PostgreSqlFixture fixture)
     }
 
     [Fact]
+    public async Task FailedCreationCleanupCannotDeleteKeyUsedByACompetingAppend()
+    {
+        await using var host = await ConversationIntegrationTestHost.StartAsync(
+            fixture.ConnectionString,
+            failFirstAppend: true,
+            pauseConversationKeyDeletion: true);
+        var generator = host.Services.GetRequiredService<IConversationIdGenerator>();
+        var repository = host.Services.GetRequiredService<IConversationEventRepository>();
+        var eventStore = host.Services.GetRequiredService<Compendium.Abstractions.EventSourcing.IEventStore>();
+        var id = await generator.NextConversationIdAsync(CancellationToken.None);
+        Assert.True(id.IsSuccess, id.Error?.Message);
+        host.AllowConversationForProjection(id.Value);
+
+        var first = await CreateNewAggregateAsync(repository, id.Value, "synthetic-first-token");
+        var competing = await CreateNewAggregateAsync(repository, id.Value, "synthetic-competing-token");
+        var firstAppendTask = repository.AppendAsync(first, 0, CancellationToken.None);
+        Task<Compendium.Core.Results.Result>? competingAppendTask = null;
+
+        try
+        {
+            using var coordinationTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            await host.ConversationKeyDeletionPaused.WaitAsync(coordinationTimeout.Token);
+            host.PauseNextConversationDataKeyRead();
+
+            competingAppendTask = repository.AppendAsync(competing, 0, CancellationToken.None);
+            await WaitForCompetingAppendStateAsync(
+                host,
+                ConversationAggregate.StreamId(id.Value),
+                coordinationTimeout.Token);
+
+            host.ReleaseConversationKeyDeletion();
+            var firstAppend = await firstAppendTask.WaitAsync(coordinationTimeout.Token);
+            Assert.True(firstAppend.IsFailure);
+            Assert.Equal(0, await ReadConversationDataKeyCountAsync(host, id.Value));
+
+            host.ReleaseConversationDataKeyRead();
+            var competingAppend = await competingAppendTask.WaitAsync(coordinationTimeout.Token);
+            var version = await eventStore.GetVersionAsync(
+                ConversationAggregate.StreamId(id.Value),
+                coordinationTimeout.Token);
+            Assert.True(version.IsSuccess, version.Error?.Message);
+
+            var keyCount = await ReadConversationDataKeyCountAsync(host, id.Value);
+            Assert.False(
+                version.Value > 0 && keyCount == 0,
+                "A committed conversation stream must not lose the data key used to encrypt its events.");
+
+            if (version.Value > 0)
+            {
+                Assert.True(competingAppend.IsSuccess, competingAppend.Error?.Message);
+                Assert.True(keyCount > 0);
+
+                var loaded = await repository.LoadAsync(id.Value, coordinationTimeout.Token);
+                Assert.True(loaded.IsSuccess, loaded.Error?.Message);
+                var token = await repository.ReadVisitorAccessTokenAsync(id.Value, coordinationTimeout.Token);
+                Assert.True(token.IsSuccess, token.Error?.Message);
+                Assert.Equal("synthetic-competing-token", token.Value);
+            }
+            else
+            {
+                Assert.True(competingAppend.IsFailure);
+            }
+        }
+        finally
+        {
+            host.ReleaseConversationKeyDeletion();
+            host.ReleaseConversationDataKeyRead();
+            await firstAppendTask;
+            if (competingAppendTask is not null)
+            {
+                await competingAppendTask;
+            }
+        }
+    }
+
+    [Fact]
     public async Task ProtectingNonCreationPayloadDoesNotCreateAnOrphanConversationKey()
     {
         await using var host = await ConversationIntegrationTestHost.StartAsync(fixture.ConnectionString);
@@ -328,6 +404,68 @@ public sealed class ConversationEventRepositoryTests(PostgreSqlFixture fixture)
                 new MessageCreatedPayload(content, null, null, null, null, null),
                 JsonOptions),
             CancellationToken.None);
+
+    private static async Task WaitForCompetingAppendStateAsync(
+        ConversationIntegrationTestHost host,
+        string streamId,
+        CancellationToken cancellationToken)
+    {
+        using var lockWaitCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var lockWait = WaitForAdvisoryLockWaiterAsync(
+            host.Services.GetRequiredService<NpgsqlDataSource>(),
+            streamId,
+            lockWaitCancellation.Token);
+        var keyReadPaused = host.ConversationDataKeyReadPaused.WaitAsync(cancellationToken);
+        var completed = await Task.WhenAny(lockWait, keyReadPaused);
+        if (completed == keyReadPaused)
+        {
+            await keyReadPaused;
+            lockWaitCancellation.Cancel();
+            try
+            {
+                await lockWait;
+            }
+            catch (OperationCanceledException) when (lockWaitCancellation.IsCancellationRequested)
+            {
+            }
+
+            return;
+        }
+
+        await lockWait;
+    }
+
+    private static async Task WaitForAdvisoryLockWaiterAsync(
+        NpgsqlDataSource dataSource,
+        string streamId,
+        CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+            await using var command = new NpgsqlCommand(
+                """
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM pg_locks
+                    WHERE locktype = 'advisory'
+                        AND granted = false
+                        AND objsubid = 1
+                        AND ((classid::bigint << 32) | objid::bigint)
+                            = hashtextextended(@streamId, 0)
+                )
+                """,
+                connection);
+            command.Parameters.AddWithValue("streamId", streamId);
+            if ((bool)(await command.ExecuteScalarAsync(cancellationToken))!)
+            {
+                return;
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(10), cancellationToken);
+        }
+    }
 
     private static async Task<long> ReadConversationDataKeyCountAsync(
         ConversationIntegrationTestHost host,

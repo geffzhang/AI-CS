@@ -99,44 +99,9 @@ public sealed class ConversationEventRepository(
             return InvalidAppend();
         }
 
-        var keyResult = await keyStore.GetAsync(
-                ConversationAggregate.AggregateType,
-                FormatId(aggregate.Id),
-                cancellationToken)
-            .ConfigureAwait(false);
-        if (keyResult.IsFailure)
-        {
-            return Result.Failure(keyResult.Error);
-        }
-
-        var dataKey = keyResult.Value;
-        try
-        {
-            foreach (var domainEvent in pendingEvents)
-            {
-                var conversationEvent = (ConversationDomainEvent)domainEvent;
-                var payload = GetProtectedPayload(conversationEvent);
-                if (payload is null)
-                {
-                    continue;
-                }
-
-                var plaintext = Unprotect(conversationEvent, payload, dataKey);
-                if (plaintext.IsFailure)
-                {
-                    return Result.Failure(plaintext.Error);
-                }
-
-                CryptographicOperations.ZeroMemory(plaintext.Value);
-            }
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(dataKey);
-        }
-
         var streamId = ConversationAggregate.StreamId(aggregate.Id);
-        var append = await eventStore.AppendEventsAsync(
+        var append = await AppendWhileHoldingStreamLockAsync(
+                aggregate.Id,
                 streamId,
                 pendingEvents,
                 expectedVersion,
@@ -144,13 +109,7 @@ public sealed class ConversationEventRepository(
             .ConfigureAwait(false);
         if (append.IsFailure)
         {
-            return await HandleAppendFailureAsync(
-                    aggregate.Id,
-                    pendingEvents,
-                    expectedVersion,
-                    append.Error,
-                    cancellationToken)
-                .ConfigureAwait(false);
+            return append;
         }
 
         return await WaitForProjectionAsync(
@@ -158,6 +117,111 @@ public sealed class ConversationEventRepository(
                 aggregate.AggregateVersion,
                 cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    private async Task<Result> AppendWhileHoldingStreamLockAsync(
+        long conversationId,
+        string streamId,
+        IReadOnlyList<IDomainEvent> pendingEvents,
+        long expectedVersion,
+        CancellationToken cancellationToken)
+    {
+        await using var lockConnection = await dataSource.OpenConnectionAsync(cancellationToken)
+            .ConfigureAwait(false);
+        var lockAcquired = false;
+        try
+        {
+            await AcquireConversationAppendLockAsync(lockConnection, streamId, cancellationToken)
+                .ConfigureAwait(false);
+            lockAcquired = true;
+
+            var keyResult = await keyStore.GetAsync(
+                    ConversationAggregate.AggregateType,
+                    FormatId(conversationId),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (keyResult.IsFailure)
+            {
+                return Result.Failure(keyResult.Error);
+            }
+
+            var dataKey = keyResult.Value;
+            try
+            {
+                foreach (var domainEvent in pendingEvents)
+                {
+                    var conversationEvent = (ConversationDomainEvent)domainEvent;
+                    var payload = GetProtectedPayload(conversationEvent);
+                    if (payload is null)
+                    {
+                        continue;
+                    }
+
+                    var plaintext = Unprotect(conversationEvent, payload, dataKey);
+                    if (plaintext.IsFailure)
+                    {
+                        return Result.Failure(plaintext.Error);
+                    }
+
+                    CryptographicOperations.ZeroMemory(plaintext.Value);
+                }
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(dataKey);
+            }
+
+            var append = await eventStore.AppendEventsAsync(
+                    streamId,
+                    pendingEvents,
+                    expectedVersion,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return append.IsFailure
+                ? await HandleAppendFailureAsync(
+                        conversationId,
+                        pendingEvents,
+                        expectedVersion,
+                        append.Error,
+                        cancellationToken)
+                    .ConfigureAwait(false)
+                : Result.Success();
+        }
+        finally
+        {
+            if (lockAcquired)
+            {
+                await ReleaseConversationAppendLockAsync(lockConnection, streamId)
+                    .ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static async Task AcquireConversationAppendLockAsync(
+        NpgsqlConnection connection,
+        string streamId,
+        CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT pg_advisory_lock(hashtextextended(@streamId, 0))",
+            connection);
+        command.Parameters.AddWithValue("streamId", streamId);
+        await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task ReleaseConversationAppendLockAsync(
+        NpgsqlConnection connection,
+        string streamId)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT pg_advisory_unlock(hashtextextended(@streamId, 0))",
+            connection);
+        command.Parameters.AddWithValue("streamId", streamId);
+        var released = await command.ExecuteScalarAsync(CancellationToken.None).ConfigureAwait(false);
+        if (released is not true)
+        {
+            throw new InvalidOperationException("The conversation append lock was not held by this session.");
+        }
     }
 
     public async Task<Result<string>> ReadVisitorAccessTokenAsync(

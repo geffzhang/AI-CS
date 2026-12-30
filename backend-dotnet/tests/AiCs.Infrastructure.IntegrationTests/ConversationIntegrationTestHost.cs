@@ -2,6 +2,7 @@ using AiCs.Domain.Conversations.Events;
 using AiCs.Domain.Users.Events;
 using AiCs.Infrastructure;
 using AiCs.Infrastructure.Persistence;
+using AiCs.Infrastructure.Security;
 using Compendium.Abstractions.EventSourcing;
 using Compendium.Core.EventSourcing;
 using Compendium.Core.Results;
@@ -16,15 +17,28 @@ internal sealed class ConversationIntegrationTestHost : IAsyncDisposable
     private const string SyntheticEncryptionKey = "0123456789ABCDEFGHIJKLMNOPQRSTUV";
     private readonly IHost _host;
     private readonly ConversationBarrierProjection _barrierProjection;
+    private readonly GatedAggregateDataKeyStore? _dataKeyStoreGate;
     private bool _stopped;
 
-    private ConversationIntegrationTestHost(IHost host, ConversationBarrierProjection barrierProjection)
+    private ConversationIntegrationTestHost(
+        IHost host,
+        ConversationBarrierProjection barrierProjection,
+        GatedAggregateDataKeyStore? dataKeyStoreGate)
     {
         _host = host;
         _barrierProjection = barrierProjection;
+        _dataKeyStoreGate = dataKeyStoreGate;
     }
 
     public IServiceProvider Services => _host.Services;
+
+    public Task ConversationKeyDeletionPaused =>
+        _dataKeyStoreGate?.ConversationKeyDeletionPaused
+        ?? throw new InvalidOperationException("The conversation key deletion gate is not enabled.");
+
+    public Task ConversationDataKeyReadPaused =>
+        _dataKeyStoreGate?.ConversationDataKeyReadPaused
+        ?? throw new InvalidOperationException("The conversation key read gate is not enabled.");
 
     public void AllowConversationForProjection(long conversationId)
     {
@@ -36,9 +50,25 @@ internal sealed class ConversationIntegrationTestHost : IAsyncDisposable
         _barrierProjection.Allow(conversationId);
     }
 
+    public void PauseNextConversationDataKeyRead() =>
+        (_dataKeyStoreGate
+            ?? throw new InvalidOperationException("The conversation key deletion gate is not enabled."))
+        .PauseNextConversationDataKeyRead();
+
+    public void ReleaseConversationKeyDeletion() =>
+        (_dataKeyStoreGate
+            ?? throw new InvalidOperationException("The conversation key deletion gate is not enabled."))
+        .ReleaseConversationKeyDeletion();
+
+    public void ReleaseConversationDataKeyRead() =>
+        (_dataKeyStoreGate
+            ?? throw new InvalidOperationException("The conversation key deletion gate is not enabled."))
+        .ReleaseConversationDataKeyRead();
+
     public static async Task<ConversationIntegrationTestHost> StartAsync(
         string connectionString,
         bool failFirstAppend = false,
+        bool pauseConversationKeyDeletion = false,
         CancellationToken cancellationToken = default)
     {
         var previousKey = Environment.GetEnvironmentVariable("ENCRYPTION_KEY");
@@ -65,14 +95,22 @@ internal sealed class ConversationIntegrationTestHost : IAsyncDisposable
                 DecorateEventStoreWithFirstAppendFailure(builder.Services);
             }
 
+            if (pauseConversationKeyDeletion)
+            {
+                DecorateDataKeyStoreWithDeletionGate(builder.Services);
+            }
+
             var host = builder.Build();
+            var dataKeyStoreGate = pauseConversationKeyDeletion
+                ? (GatedAggregateDataKeyStore)host.Services.GetRequiredService<IAggregateDataKeyStore>()
+                : null;
             await host.Services.GetRequiredService<DatabaseInitializer>()
                 .InitializeAsync(cancellationToken);
             _ = host.Services.GetRequiredService<IEventDeserializer>();
             await host.Services.GetRequiredService<OrderedProjectionWorker>()
                 .RecoverAllStreamsAsync(cancellationToken);
             await host.StartAsync(cancellationToken);
-            return new ConversationIntegrationTestHost(host, barrierProjection);
+            return new ConversationIntegrationTestHost(host, barrierProjection, dataKeyStoreGate);
         }
         finally
         {
@@ -102,6 +140,16 @@ internal sealed class ConversationIntegrationTestHost : IAsyncDisposable
             descriptor.Lifetime));
     }
 
+    private static void DecorateDataKeyStoreWithDeletionGate(IServiceCollection services)
+    {
+        var descriptor = services.Last(item => item.ServiceType == typeof(IAggregateDataKeyStore));
+        services.Remove(descriptor);
+        services.Add(new ServiceDescriptor(
+            typeof(IAggregateDataKeyStore),
+            provider => new GatedAggregateDataKeyStore(CreateDataKeyStore(provider, descriptor)),
+            descriptor.Lifetime));
+    }
+
     private static IEventStore CreateService(IServiceProvider provider, ServiceDescriptor descriptor)
     {
         if (descriptor.ImplementationInstance is not null)
@@ -120,6 +168,123 @@ internal sealed class ConversationIntegrationTestHost : IAsyncDisposable
         }
 
         throw new InvalidOperationException("The event store service descriptor has no implementation.");
+    }
+
+    private static IAggregateDataKeyStore CreateDataKeyStore(
+        IServiceProvider provider,
+        ServiceDescriptor descriptor)
+    {
+        if (descriptor.ImplementationInstance is not null)
+        {
+            return (IAggregateDataKeyStore)descriptor.ImplementationInstance;
+        }
+
+        if (descriptor.ImplementationFactory is not null)
+        {
+            return (IAggregateDataKeyStore)descriptor.ImplementationFactory(provider);
+        }
+
+        if (descriptor.ImplementationType is not null)
+        {
+            return (IAggregateDataKeyStore)ActivatorUtilities.CreateInstance(
+                provider,
+                descriptor.ImplementationType);
+        }
+
+        throw new InvalidOperationException("The data key store service descriptor has no implementation.");
+    }
+
+    private sealed class GatedAggregateDataKeyStore(IAggregateDataKeyStore inner) : IAggregateDataKeyStore
+    {
+        private readonly TaskCompletionSource _conversationKeyDeletionPaused =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _releaseConversationKeyDeletion =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private GetGate? _nextConversationDataKeyRead;
+        private GetGate? _activeConversationDataKeyRead;
+        private int _conversationKeyDeletionGateUsed;
+
+        public Task ConversationKeyDeletionPaused => _conversationKeyDeletionPaused.Task;
+
+        public Task ConversationDataKeyReadPaused { get; private set; } = Task.CompletedTask;
+
+        public async Task<Result<byte[]>> CreateAsync(
+            string aggregateType,
+            string aggregateId,
+            CancellationToken cancellationToken) =>
+            await inner.CreateAsync(aggregateType, aggregateId, cancellationToken).ConfigureAwait(false);
+
+        public async Task<Result<byte[]>> GetAsync(
+            string aggregateType,
+            string aggregateId,
+            CancellationToken cancellationToken)
+        {
+            var result = await inner.GetAsync(aggregateType, aggregateId, cancellationToken)
+                .ConfigureAwait(false);
+            var gate = aggregateType == "conversation"
+                ? Interlocked.Exchange(ref _nextConversationDataKeyRead, null)
+                : null;
+            if (gate is not null)
+            {
+                Volatile.Write(ref _activeConversationDataKeyRead, gate);
+                gate.Paused.TrySetResult();
+                try
+                {
+                    await gate.Release.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    Volatile.Write(ref _activeConversationDataKeyRead, null);
+                }
+            }
+
+            return result;
+        }
+
+        public async Task<Result> DestroyAsync(
+            string aggregateType,
+            string aggregateId,
+            Npgsql.NpgsqlTransaction transaction,
+            CancellationToken cancellationToken)
+        {
+            if (aggregateType == "conversation"
+                && Interlocked.Exchange(ref _conversationKeyDeletionGateUsed, 1) == 0)
+            {
+                _conversationKeyDeletionPaused.TrySetResult();
+                await _releaseConversationKeyDeletion.Task.WaitAsync(cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            return await inner.DestroyAsync(aggregateType, aggregateId, transaction, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        public void PauseNextConversationDataKeyRead()
+        {
+            var gate = new GetGate();
+            if (Interlocked.CompareExchange(ref _nextConversationDataKeyRead, gate, null) is not null)
+            {
+                throw new InvalidOperationException("A conversation data key read is already gated.");
+            }
+
+            ConversationDataKeyReadPaused = gate.Paused.Task;
+        }
+
+        public void ReleaseConversationKeyDeletion() => _releaseConversationKeyDeletion.TrySetResult();
+
+        public void ReleaseConversationDataKeyRead()
+        {
+            Volatile.Read(ref _nextConversationDataKeyRead)?.Release.TrySetResult();
+            Volatile.Read(ref _activeConversationDataKeyRead)?.Release.TrySetResult();
+        }
+
+        private sealed class GetGate
+        {
+            public TaskCompletionSource Paused { get; } =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public TaskCompletionSource Release { get; } =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
     }
 
     private sealed class ConversationBarrierProjection : IOrderedProjection
