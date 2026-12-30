@@ -10,10 +10,7 @@ public sealed class ProjectionBarrier(
     ILogger<ProjectionBarrier> logger)
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(100);
-    private readonly string[] _projectionNames = projections
-        .Select(projection => projection.Name)
-        .Distinct(StringComparer.Ordinal)
-        .ToArray();
+    private readonly IOrderedProjection[] _projections = projections.ToArray();
 
     public async Task<Result> WaitAsync(
         string streamId,
@@ -32,7 +29,12 @@ public sealed class ProjectionBarrier(
             return Result.Success();
         }
 
-        if (_projectionNames.Length == 0)
+        var projectionNames = _projections
+            .Where(projection => projection.HandlesStream(streamId))
+            .Select(projection => projection.Name)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        if (projectionNames.Length == 0)
         {
             return Result.Failure(Error.Failure(
                 "projection.barrier.no_projections",
@@ -55,13 +57,13 @@ public sealed class ProjectionBarrier(
                         AND stream_version >= @version
                     """,
                     connection);
-                command.Parameters.AddWithValue("projectionNames", _projectionNames);
+                command.Parameters.AddWithValue("projectionNames", projectionNames);
                 command.Parameters.AddWithValue("streamId", streamId);
                 command.Parameters.AddWithValue("version", version);
 
                 var confirmedCount = (long)(await command.ExecuteScalarAsync(cancellationToken)
                     .ConfigureAwait(false))!;
-                if (confirmedCount == _projectionNames.Length)
+                if (confirmedCount == projectionNames.Length)
                 {
                     return Result.Success();
                 }

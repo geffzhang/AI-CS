@@ -10,6 +10,8 @@ public interface IOrderedProjection
 {
     string Name { get; }
 
+    bool HandlesStream(string streamId);
+
     Task ApplyAsync(
         IDomainEvent domainEvent,
         NpgsqlConnection connection,
@@ -65,7 +67,7 @@ public sealed class OrderedProjectionWorker(
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(streamId);
 
-        foreach (var projection in _projections)
+        foreach (var projection in _projections.Where(p => p.HandlesStream(streamId)))
         {
             await ProcessProjectionAsync(projection, streamId, cancellationToken).ConfigureAwait(false);
         }
@@ -75,12 +77,21 @@ public sealed class OrderedProjectionWorker(
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(streamId);
 
-        var rebuildable = _projections.OfType<IRebuildableOrderedProjection>().ToArray();
-        if (rebuildable.Length == 0)
+        var owners = _projections.Where(p => p.HandlesStream(streamId)).ToArray();
+        var rebuildable = owners.OfType<IRebuildableOrderedProjection>().ToArray();
+        if (owners.Length > 0 && rebuildable.Length == 0)
         {
             throw new InvalidOperationException("No ordered projection supports replay rebuilding.");
         }
 
+        await RebuildProjectionsAsync(rebuildable, streamId, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task RebuildProjectionsAsync(
+        IEnumerable<IRebuildableOrderedProjection> rebuildable,
+        string streamId,
+        CancellationToken cancellationToken)
+    {
         foreach (var projection in rebuildable)
         {
             var cursorVersion = await GetCursorVersionAsync(
@@ -90,7 +101,7 @@ public sealed class OrderedProjectionWorker(
                 .ConfigureAwait(false);
             if (cursorVersion > 0)
             {
-                await ProcessStreamAsync(streamId, cancellationToken).ConfigureAwait(false);
+                await ProcessProjectionAsync(projection, streamId, cancellationToken).ConfigureAwait(false);
             }
 
             await using var connection = await dataSource.OpenConnectionAsync(cancellationToken)
@@ -221,7 +232,7 @@ public sealed class OrderedProjectionWorker(
                         throw new InvalidOperationException(observedVersion.Error.Message);
                     }
 
-                    await ProcessStreamAsync(streamId, cancellationToken).ConfigureAwait(false);
+                    await ProcessProjectionAsync(projection, streamId, cancellationToken).ConfigureAwait(false);
                     var currentVersion = await eventStore.GetVersionAsync(streamId, cancellationToken)
                         .ConfigureAwait(false);
                     if (currentVersion.IsFailure)
@@ -242,14 +253,22 @@ public sealed class OrderedProjectionWorker(
         }
     }
 
+    public async Task RecoverAllStreamsAsync(CancellationToken cancellationToken = default)
+    {
+        foreach (var streamId in await GetStreamIdsAsync(cancellationToken).ConfigureAwait(false))
+        {
+            await RecoverStreamAsync(streamId, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     public async Task RecoverStreamAsync(string streamId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(streamId);
-        var rebuildable = _projections.OfType<IRebuildableOrderedProjection>().ToArray();
-        if (rebuildable.Length > 0)
+        foreach (var projection in _projections.OfType<IRebuildableOrderedProjection>()
+                     .Where(p => p.HandlesStream(streamId)))
         {
             var cursorVersion = await GetCursorVersionAsync(
-                    rebuildable[0].Name,
+                    projection.Name,
                     streamId,
                     cancellationToken)
                 .ConfigureAwait(false);
@@ -275,11 +294,10 @@ public sealed class OrderedProjectionWorker(
                         throw new InvalidOperationException(events.Error.Message);
                     }
 
-                    if (rebuildable.Any(projection =>
-                        projection.RequiresTombstoneAwareRebuild(events.Value)))
+                    if (projection.RequiresTombstoneAwareRebuild(events.Value))
                     {
-                        await RebuildStreamAsync(streamId, cancellationToken).ConfigureAwait(false);
-                        return;
+                        await RebuildProjectionsAsync([projection], streamId, cancellationToken)
+                            .ConfigureAwait(false);
                     }
                 }
             }

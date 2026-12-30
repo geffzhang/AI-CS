@@ -13,6 +13,76 @@ namespace AiCs.Infrastructure.IntegrationTests;
 public sealed class OrderedProjectionTests(PostgreSqlFixture fixture)
 {
     [Fact]
+    public async Task OnlyOwnersProcessRebuildAndConfirmPersistedStreams()
+    {
+        var first = new ScopedProjection("first", "conversation:123");
+        var second = new ScopedProjection("second", "conversation:456");
+        await using var services = await CreateServicesAsync(fixture.ConnectionString, null, first, second);
+        var worker = services.GetRequiredService<OrderedProjectionWorker>();
+        string[] unmatched = ["conversation:0", "conversation:-1", "conversation:abc", "identity-extra"];
+        foreach (var id in unmatched.Append(first.StreamId).Append(second.StreamId))
+        {
+            await AppendAsync(services, id, new ProjectionTestEvent(id, 1, "first"));
+        }
+
+        foreach (var id in unmatched.Append(first.StreamId))
+        {
+            await worker.ProcessStreamAsync(id);
+            await worker.RecoverStreamAsync(id);
+            await worker.RebuildStreamAsync(id);
+        }
+
+        Assert.Empty(second.Applied);
+        Assert.Empty(second.Resets);
+        await worker.RecoverAllStreamsAsync();
+        Assert.Equal([first.StreamId, first.StreamId], first.Applied);
+        Assert.Equal([first.StreamId], first.Resets);
+        Assert.Equal([second.StreamId], second.Applied);
+        Assert.Empty(second.Resets);
+
+        await using var command = services.GetRequiredService<NpgsqlDataSource>().CreateCommand(
+            """
+            SELECT projection_name, stream_id FROM projection_cursors
+            UNION ALL
+            SELECT projection_name, stream_id FROM projection_event_receipts
+            """);
+        await using var reader = await command.ExecuteReaderAsync();
+        var rows = new List<(string Name, string Stream)>();
+        while (await reader.ReadAsync())
+        {
+            if (reader.GetString(0) is "first" or "second")
+            {
+                rows.Add((reader.GetString(0), reader.GetString(1)));
+            }
+        }
+
+        Assert.Equal(4, rows.Count);
+        Assert.Equal(2, rows.Count(row => row == (first.Name, first.StreamId)));
+        Assert.Equal(2, rows.Count(row => row == (second.Name, second.StreamId)));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var result = await services.GetRequiredService<ProjectionBarrier>().WaitAsync(second.StreamId, 1, timeout.Token);
+        Assert.True(result.IsSuccess, result.Error?.Message);
+    }
+
+    [Fact]
+    public async Task RecoveryChecksLaterOwnersEvenWhenFirstCursorIsCurrent()
+    {
+        var id = $"shared-{Guid.NewGuid():N}";
+        var current = new ScopedProjection("current", id);
+        var missing = new ScopedProjection("missing", id, needsRebuild: true);
+        await using var initial = await CreateServicesAsync(fixture.ConnectionString, null, current);
+        await AppendAsync(initial, id, new ProjectionTestEvent(id, 1, "first"));
+        await initial.GetRequiredService<OrderedProjectionWorker>().ProcessStreamAsync(id);
+
+        await using var restarted = await CreateServicesAsync(fixture.ConnectionString, null, current, missing);
+        await restarted.GetRequiredService<OrderedProjectionWorker>().RecoverStreamAsync(id);
+        Assert.Equal([id], missing.Resets);
+        Assert.Equal([id], missing.Applied);
+        Assert.Empty(current.Resets);
+        Assert.Equal([id], current.Applied);
+    }
+
+    [Fact]
     public async Task CompetingWorkersApplyEachVersionOnce()
     {
         await using var first = await CreateServicesAsync(fixture.ConnectionString);
@@ -199,12 +269,24 @@ public sealed class OrderedProjectionTests(PostgreSqlFixture fixture)
 
     private static async Task<ServiceProvider> CreateServicesAsync(
         string connectionString,
-        IProjectionWriteInterceptor? writeInterceptor = null)
+        IProjectionWriteInterceptor? writeInterceptor = null,
+        params IOrderedProjection[] projections)
     {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddAiCsInfrastructure(connectionString, typeof(ProjectionTestEvent));
-        services.AddSingleton<IOrderedProjection, ProjectionTestProjection>();
+        if (projections.Length == 0)
+        {
+            services.AddSingleton<IOrderedProjection, ProjectionTestProjection>();
+        }
+        else
+        {
+            services.RemoveAll<IOrderedProjection>();
+            foreach (var projection in projections)
+            {
+                services.AddSingleton(projection);
+            }
+        }
         if (writeInterceptor is not null)
         {
             services.Replace(ServiceDescriptor.Singleton(writeInterceptor));
@@ -366,9 +448,37 @@ public sealed class OrderedProjectionTests(PostgreSqlFixture fixture)
         string StreamId,
         long StreamVersion);
 
+    private sealed class ScopedProjection(string name, string streamId, bool needsRebuild = false)
+        : IRebuildableOrderedProjection
+    {
+        public string Name => name;
+        public string StreamId => streamId;
+        public List<string> Applied { get; } = [];
+        public List<string> Resets { get; } = [];
+        public bool HandlesStream(string id) => id == StreamId;
+        public bool RequiresTombstoneAwareRebuild(IReadOnlyList<IDomainEvent> events) => needsRebuild;
+        public void CompleteRebuild() { }
+
+        public Task ResetAsync(IReadOnlyList<IDomainEvent> events, NpgsqlConnection connection,
+            NpgsqlTransaction transaction, CancellationToken cancellationToken)
+        {
+            Resets.Add(Assert.Single(events).AggregateId);
+            return Task.CompletedTask;
+        }
+
+        public Task ApplyAsync(IDomainEvent domainEvent, NpgsqlConnection connection,
+            NpgsqlTransaction transaction, CancellationToken cancellationToken)
+        {
+            Applied.Add(domainEvent.AggregateId);
+            return Task.CompletedTask;
+        }
+    }
+
     private sealed class ProjectionTestProjection : IOrderedProjection
     {
         public string Name => "integration-test";
+
+        public bool HandlesStream(string streamId) => streamId.StartsWith("projection-", StringComparison.Ordinal);
 
         public async Task ApplyAsync(
             IDomainEvent domainEvent,

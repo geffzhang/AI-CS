@@ -23,6 +23,8 @@ public sealed class UserProjectionApplier(
 
     public string Name => "users";
 
+    public bool HandlesStream(string streamId) => streamId == UserAggregate.IdentityStreamId;
+
     public bool RequiresTombstoneAwareRebuild(IReadOnlyList<IDomainEvent> events) =>
         events.Any(domainEvent => domainEvent is UserErasedEvent);
 
