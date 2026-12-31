@@ -1,4 +1,3 @@
-using AiCs.Api.Serialization;
 using AiCs.Application.Conversations;
 using System.Net.WebSockets;
 using System.Text.Json;
@@ -7,7 +6,7 @@ namespace AiCs.Api.Realtime;
 
 public sealed class ConversationWebSocketHub(ILoggerFactory loggerFactory) : IConversationRealtimePublisher
 {
-    private static readonly JsonSerializerOptions JsonOptions = CreateJsonOptions();
+    private static readonly JsonSerializerOptions JsonOptions = ConversationRealtimeJsonOptions.Create();
     private readonly object _sync = new();
     private readonly Dictionary<long, HashSet<ConversationWebSocketClient>> _connections = [];
     private readonly HashSet<ConversationWebSocketClient> _clients = [];
@@ -16,7 +15,8 @@ public sealed class ConversationWebSocketHub(ILoggerFactory loggerFactory) : ICo
         WebSocket socket,
         long conversationId,
         bool isVisitor,
-        long agentId)
+        long agentId,
+        IConversationRealtimePublisher? realtimePublisher = null)
     {
         ArgumentNullException.ThrowIfNull(socket);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(conversationId);
@@ -31,6 +31,7 @@ public sealed class ConversationWebSocketHub(ILoggerFactory loggerFactory) : ICo
             isVisitor,
             isVisitor ? 0 : agentId,
             this,
+            realtimePublisher ?? this,
             loggerFactory.CreateLogger<ConversationWebSocketClient>());
         lock (_sync)
         {
@@ -135,22 +136,6 @@ public sealed class ConversationWebSocketHub(ILoggerFactory loggerFactory) : ICo
         }
 
         return Task.CompletedTask;
-    }
-
-    internal Task PublishClientEventAsync(
-        ConversationRealtimeEvent message,
-        CancellationToken cancellationToken) =>
-        PublishAsync(message, RealtimeAudience.Conversation, cancellationToken);
-
-    private static JsonSerializerOptions CreateJsonOptions()
-    {
-        var options = new JsonSerializerOptions
-        {
-            PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
-            DictionaryKeyPolicy = JsonNamingPolicy.SnakeCaseLower
-        };
-        options.Converters.Add(new GoTimestampJsonConverter());
-        return options;
     }
 
     private sealed record OutboundEnvelope(string Type, long ConversationId, object Data);

@@ -149,7 +149,7 @@ public sealed class ConversationWebSocketEndpoint(
         }
 
         using var socket = await context.WebSockets.AcceptWebSocketAsync();
-        var client = hub.Register(socket, conversationId, visitorMode, agent?.Id ?? 0);
+        var client = hub.Register(socket, conversationId, visitorMode, agent?.Id ?? 0, realtimePublisher);
         var visitorPresencePublished = false;
         try
         {

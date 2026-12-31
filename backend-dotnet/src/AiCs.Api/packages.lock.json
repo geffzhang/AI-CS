@@ -18,15 +18,6 @@
           "Compendium.Abstractions": "1.0.5-preview.8"
         }
       },
-      "Compendium.Multitenancy": {
-        "type": "Transitive",
-        "resolved": "1.0.5-preview.8",
-        "contentHash": "teCHUlYY5r1KiQA/H00UCnZzJeBWRbf+lUMZDr8+/Ya6tJmFmbH+ToP1bemqUZkIxvyqrNjEvlgvsM7+O8H+9Q==",
-        "dependencies": {
-          "Compendium.Abstractions": "1.0.5-preview.8",
-          "Compendium.Core": "1.0.5-preview.8"
-        }
-      },
       "Dapper": {
         "type": "Transitive",
         "resolved": "2.1.35",
@@ -119,6 +110,11 @@
           "Polly.Core": "8.6.4"
         }
       },
+      "RESPite": {
+        "type": "Transitive",
+        "resolved": "3.5.0",
+        "contentHash": "HQmC+mk4ZAPUSyHMDQzdS4unUFrTc4QyR8DV7j7AaXlJIWFgSvv9UErzuvKOtchWTRV1eWfrSMLanUk8SyNUaQ=="
+      },
       "Serilog": {
         "type": "Transitive",
         "resolved": "4.4.0",
@@ -207,6 +203,11 @@
           "Serilog.Sinks.File": "7.0.0"
         }
       },
+      "System.IO.Hashing": {
+        "type": "Transitive",
+        "resolved": "10.0.13",
+        "contentHash": "ZlcywyQ7FJmgOV2nctdfOEPGS0kRK8T2CdOoPr6F4HPYpmjSo6GQfj3yTyOzNO6B+2U84/JKSPkJJMWqLmVsMw=="
+      },
       "aics.application": {
         "type": "Project",
         "dependencies": {
@@ -227,7 +228,9 @@
           "AiCs.Application": "[1.0.0, )",
           "Compendium.Adapters.PostgreSQL": "[1.0.2, )",
           "Compendium.Infrastructure": "[1.0.5-preview.8, )",
-          "Npgsql": "[9.0.4, )"
+          "Compendium.Multitenancy": "[1.0.5-preview.8, )",
+          "Npgsql": "[9.0.4, )",
+          "StackExchange.Redis": "[3.5.0, )"
         }
       },
       "BCrypt.Net-Next": {
@@ -308,11 +311,31 @@
           "Serilog.Sinks.Seq": "9.1.0"
         }
       },
+      "Compendium.Multitenancy": {
+        "type": "CentralTransitive",
+        "requested": "[1.0.5-preview.8, )",
+        "resolved": "1.0.5-preview.8",
+        "contentHash": "teCHUlYY5r1KiQA/H00UCnZzJeBWRbf+lUMZDr8+/Ya6tJmFmbH+ToP1bemqUZkIxvyqrNjEvlgvsM7+O8H+9Q==",
+        "dependencies": {
+          "Compendium.Abstractions": "1.0.5-preview.8",
+          "Compendium.Core": "1.0.5-preview.8"
+        }
+      },
       "Npgsql": {
         "type": "CentralTransitive",
         "requested": "[9.0.4, )",
         "resolved": "9.0.4",
         "contentHash": "68BASXH0FAEuL/J4J0eRfYC8/3vzqQTmoW8zDzNf0JgaVxc7LZeEkS6jaG0ib3voFLxY5ZiCwJG+uQM+mzuu0Q=="
+      },
+      "StackExchange.Redis": {
+        "type": "CentralTransitive",
+        "requested": "[3.5.0, )",
+        "resolved": "3.5.0",
+        "contentHash": "PGforovh/NLV4ibZfnNzZpQJc/0il3zgnZGqjhdutpHEobFUvJm5ZnpX8NMyLxFHrNSPIhVmw3qudPdY90fUvQ==",
+        "dependencies": {
+          "RESPite": "3.5.0",
+          "System.IO.Hashing": "10.0.13"
+        }
       }
     }
   }

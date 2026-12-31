@@ -14,6 +14,7 @@ public sealed class ConversationWebSocketClient
     private static readonly TimeSpan WriteTimeout = TimeSpan.FromSeconds(10);
     private readonly WebSocket _socket;
     private readonly ConversationWebSocketHub _hub;
+    private readonly IConversationRealtimePublisher _realtimePublisher;
     private readonly ILogger<ConversationWebSocketClient> _logger;
     private readonly Channel<byte[]> _outgoing = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(QueueCapacity)
     {
@@ -29,6 +30,7 @@ public sealed class ConversationWebSocketClient
         bool isVisitor,
         long agentId,
         ConversationWebSocketHub hub,
+        IConversationRealtimePublisher realtimePublisher,
         ILogger<ConversationWebSocketClient> logger)
     {
         _socket = socket;
@@ -36,6 +38,7 @@ public sealed class ConversationWebSocketClient
         IsVisitor = isVisitor;
         AgentId = agentId;
         _hub = hub;
+        _realtimePublisher = realtimePublisher;
         _logger = logger;
     }
 
@@ -216,8 +219,9 @@ public sealed class ConversationWebSocketClient
         string type,
         object data,
         CancellationToken cancellationToken) =>
-        _ = _hub.PublishClientEventAsync(
+        _ = _realtimePublisher.PublishAsync(
             new ConversationRealtimeEvent(type, ConversationId, data),
+            RealtimeAudience.Conversation,
             cancellationToken);
 
     private Dictionary<string, object?> CreateTypingData(string? text = null)

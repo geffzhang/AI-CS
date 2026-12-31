@@ -11,6 +11,7 @@ using AiCs.Application.Authentication;
 using AiCs.Application.Conversations;
 using AiCs.Infrastructure;
 using AiCs.Infrastructure.Persistence;
+using AiCs.Infrastructure.Realtime;
 using AiCs.Infrastructure.Security;
 using Compendium.Abstractions.EventSourcing;
 using Microsoft.AspNetCore.Authentication;
@@ -37,9 +38,26 @@ builder.Services.AddAiCsInfrastructure(
     typeof(ConversationClosedEvent),
     typeof(ConversationMessageCreatedEvent),
     typeof(ConversationMessagesReadEvent));
+var realtimeRedisOptions = RealtimeRedisOptions.FromConfiguration(builder.Configuration);
+builder.Services.AddSingleton(realtimeRedisOptions);
 builder.Services.AddSingleton<ConversationWebSocketHub>();
-builder.Services.AddSingleton<IConversationRealtimePublisher>(provider =>
-    provider.GetRequiredService<ConversationWebSocketHub>());
+if (realtimeRedisOptions.IsConfigured)
+{
+    builder.Services.AddSingleton<RedisRealtimeBus>(provider =>
+        new RedisRealtimeBus(
+            provider.GetRequiredService<ConversationWebSocketHub>(),
+            realtimeRedisOptions,
+            ConversationRealtimeJsonOptions.Create(),
+            provider.GetRequiredService<ILogger<RedisRealtimeBus>>()));
+    builder.Services.AddSingleton<IConversationRealtimePublisher>(provider =>
+        provider.GetRequiredService<RedisRealtimeBus>());
+    builder.Services.AddHostedService(provider => provider.GetRequiredService<RedisRealtimeBus>());
+}
+else
+{
+    builder.Services.AddSingleton<IConversationRealtimePublisher>(provider =>
+        provider.GetRequiredService<ConversationWebSocketHub>());
+}
 builder.Services.AddScoped<ConversationWebSocketEndpoint>();
 builder.Services.AddSingleton(provider => new AgentTokenService(
     TimeProvider.System,

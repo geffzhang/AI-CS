@@ -209,50 +209,61 @@ git commit -m "feat: expose authenticated conversation WebSockets" -m "Co-author
 ## Task 4: Add optional Redis Pub/Sub and configuration
 
 **Files:**
-- Create: `backend-dotnet/src/AiCs.Api/Realtime/RedisRealtimeBus.cs`
-- Create: `backend-dotnet/src/AiCs.Api/Realtime/RealtimeRedisOptions.cs`
+- Create: `backend-dotnet/src/AiCs.Infrastructure/Realtime/RedisRealtimeBus.cs`
+- Create: `backend-dotnet/src/AiCs.Infrastructure/Realtime/RealtimeRedisOptions.cs`
+- Create: `backend-dotnet/src/AiCs.Api/Realtime/ConversationRealtimeJsonOptions.cs`
 - Modify: `backend-dotnet/src/AiCs.Api/appsettings.json`
 - Modify: `backend-dotnet/src/AiCs.Api/Program.cs`
-- Modify: `backend-dotnet/src/AiCs.Api/AiCs.Api.csproj`
+- Modify: `backend-dotnet/src/AiCs.Api/Realtime/ConversationWebSocketHub.cs`
+- Modify: `backend-dotnet/src/AiCs.Api/Realtime/ConversationWebSocketClient.cs`
+- Modify: `backend-dotnet/src/AiCs.Api/Realtime/ConversationWebSocketEndpoint.cs`
+- Modify: `backend-dotnet/src/AiCs.Infrastructure/AiCs.Infrastructure.csproj`
 - Modify: `backend-dotnet/Directory.Packages.props`
 - Modify: `backend-dotnet/tests/AiCs.Api.ContractTests/AiCs.Api.ContractTests.csproj`
+- Modify: `backend-dotnet/src/AiCs.Api/packages.lock.json`
+- Modify: `backend-dotnet/src/AiCs.Infrastructure/packages.lock.json`
+- Modify: affected dependent test-project `packages.lock.json` files
 - Create: `backend-dotnet/tests/AiCs.Api.ContractTests/RedisRealtimeBusTests.cs`
 - Modify: affected `packages.lock.json` files
 
 **Interfaces:**
-- `RedisRealtimeBus` subscribes/publishes the same internal event envelope with audience, type, conversation ID, JSON data, and source node ID.
+- `RedisRealtimeBus` in Infrastructure wraps the local `IConversationRealtimePublisher` and subscribes/publishes the same internal event envelope with audience, type, conversation ID, JSON data, and source node ID.
+- The API passes its realtime JSON options to Infrastructure so Redis relay preserves WebSocket timestamp formatting without adding a direct package dependency to the API project.
 - Empty Redis configuration registers a local-only hub. Redis connection failure logs a sanitized warning and leaves the same process-local hub active.
 
-- [ ] **Step 1: Add failing Redis relay tests**
+- [x] **Step 1: Add failing Redis relay tests**
 
 Start a disposable Redis container and two independently identified hubs. Assert a conversation event published by hub A reaches the matching local sockets on hub B, a global-agent frame reaches only agent sockets, a source node never receives its own relay twice, and an empty configuration does not connect to Redis.
 
 Add a connection-refused test with a synthetic credential in the connection value; assert the API/hub remains usable and captured logs contain neither the full connection string nor the credential.
+After a successful relay, stop Redis and assert local publication remains usable after the runtime connection failure.
 
-- [ ] **Step 2: Run the filtered Redis tests and confirm missing implementation**
+- [x] **Step 2: Run the filtered Redis tests and confirm missing implementation**
 
 Run: `dotnet test backend-dotnet\tests\AiCs.Api.ContractTests\AiCs.Api.ContractTests.csproj -c Release --filter FullyQualifiedName~RedisRealtimeBusTests -v minimal`
 
-Expected: tests fail because Redis transport/options are not registered.
+Observed: the tests failed to compile because `RealtimeRedisOptions` had not yet been implemented.
 
-- [ ] **Step 3: Add centrally managed packages and configuration**
+- [x] **Step 3: Add centrally managed packages and configuration**
 
-Add `StackExchange.Redis` as a centrally versioned API dependency and `Testcontainers.Redis` at the existing Testcontainers `4.15.0` family version for tests. Reference each package without a local version in the project file. Restore `backend-dotnet\AiCs.slnx` and commit the updated lock files.
+Add `StackExchange.Redis` as a centrally versioned Infrastructure dependency (`3.5.0`, compatible with the repository's `Microsoft.Extensions` `10.0.13` packages) and `Testcontainers.Redis` at the existing Testcontainers `4.15.0` family version for tests. Reference each package without a local version in the project file. Restore `backend-dotnet\AiCs.slnx` and commit the updated lock files.
 
 Add an empty, non-secret `Realtime:Redis:ConnectionString` and default `Realtime:Redis:Channel` value `ai_cs:ws_events` in `appsettings.json`. Allow environment override; map legacy Go `REDIS_URL` or `REDIS_ADDR`, `REDIS_PASSWORD`, `REDIS_DB`, and `REDIS_WS_CHANNEL`. Never log resolved options or connection material.
 
-- [ ] **Step 4: Implement Redis relay and startup fallback**
+- [x] **Step 4: Implement Redis relay and startup fallback**
 
 Publish local frames before remote relay. Include a node/source identifier, skip received frames from the same node, and do not expose audience/source metadata to WebSocket clients. If Redis is not configured, do not construct a Redis connection. If initial connection fails, log a redacted warning and use local mode. On runtime failure, log a redacted warning and keep local publication available.
 
-- [ ] **Step 5: Run Redis tests and commit**
+- [x] **Step 5: Run Redis tests and commit**
 
 Run: `dotnet test backend-dotnet\tests\AiCs.Api.ContractTests\AiCs.Api.ContractTests.csproj -c Release --filter FullyQualifiedName~RedisRealtimeBusTests -v minimal`
 
 Expected: relay, no-echo, disabled, and sanitized fallback tests pass; teardown leaves no running Redis container.
 
+Observed: Redis relay tests passed **5/5**; complete API contract suite passed **85/85**. Redis Testcontainer teardown completed.
+
 ```powershell
-git add -- backend-dotnet\Directory.Packages.props backend-dotnet\src\AiCs.Api backend-dotnet\tests\AiCs.Api.ContractTests\AiCs.Api.ContractTests.csproj backend-dotnet\tests\AiCs.Api.ContractTests\RedisRealtimeBusTests.cs backend-dotnet\tests\AiCs.Api.ContractTests\packages.lock.json
+git add -- backend-dotnet\Directory.Packages.props backend-dotnet\src\AiCs.Api backend-dotnet\src\AiCs.Infrastructure backend-dotnet\tests\AiCs.Api.ContractTests\AiCs.Api.ContractTests.csproj backend-dotnet\tests\AiCs.Api.ContractTests\RedisRealtimeBusTests.cs backend-dotnet\tests\AiCs.Api.ContractTests\packages.lock.json backend-dotnet\tests\AiCs.Api.DifferentialTestHost\packages.lock.json backend-dotnet\tests\AiCs.Infrastructure.IntegrationTests\packages.lock.json docs\superpowers\plans\2026-12-31-websocket-realtime-implementation.md
 git commit -m "feat: add optional Redis realtime relay" -m "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
 ```
 
