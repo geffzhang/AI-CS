@@ -108,7 +108,7 @@ git commit -m "feat: persist event-backed realtime presence" -m "Co-authored-by:
 - Each connected client is bound to `(conversationId, isVisitor, agentId)` determined before upgrade. The client never trusts an inbound conversation ID or sender fields.
 - A channel capacity of 256 messages per connection; maximum inbound payload is `512 * 1024` bytes; read/pong wait 60 seconds, ping interval 54 seconds, and write deadline 10 seconds.
 
-- [ ] **Step 1: Write publisher and hub/client protocol tests**
+- [x] **Step 1: Write publisher and hub/client protocol tests**
 
 Add a recording publisher to `ConversationIntegrationTestHost`. Test that successful message appends publish `new_message` to the conversation and, only for human mode, all agents; successful non-empty reads publish the exact `messages_read` payload; empty reads and failed appends publish nothing.
 
@@ -116,7 +116,7 @@ Add tests with a connected loopback `WebSocket` pair. Verify conversation-only b
 
 Verify `typing_draft` trims text, blank text becomes `typing_stop`, non-empty text is capped at 300 UTF-8 bytes, optional `seq` is forwarded, and malformed/unknown events cause no broadcast.
 
-- [ ] **Step 2: Run publisher and hub tests to confirm the contracts are absent**
+- [x] **Step 2: Run publisher and hub tests to confirm the contracts are absent**
 
 Run:
 
@@ -127,17 +127,17 @@ dotnet test backend-dotnet\tests\AiCs.Infrastructure.IntegrationTests\AiCs.Infra
 
 Expected: compile/test failures because the publisher contract and hub do not exist; no production API changes are retained from the failing tests.
 
-- [ ] **Step 3: Implement application publication and hub membership**
+- [x] **Step 3: Implement application publication and hub membership**
 
 Add the publisher contract and event/audience records. Inject the publisher into `ConversationCommandService`. After successful message append, query the projected `MessageView`, publish `new_message` to the conversation, and publish it to all agents only for human mode. Publish the idempotent agent-join message only when `CreateAgentJoinedMessageAsync` returns a newly appended message. After a non-empty read append, publish the exact `messages_read` payload (`message_ids`, `reader_is_agent`, `read_at`, `unread_count`, `conversation_id`); publish nothing when there are no unread messages. Require publishers to absorb/log transport failures so a committed command still succeeds.
 
 Use a lock-protected connection set keyed by conversation ID. Snapshot target connections under the lock, enqueue outside it, and remove/close clients whose bounded queue is full. `AllAgents` includes every non-visitor socket, including multiple tabs, matching Go.
 
-- [ ] **Step 4: Implement exactly one socket reader and writer per client**
+- [x] **Step 4: Implement exactly one socket reader and writer per client**
 
 Handle fragmented text frames up to the configured maximum, ignore malformed JSON and unsupported inbound types, and use ASP.NET Core control frames for ping/pong. Serialize the outer fields as `type`, `conversation_id`, and `data`; do not add the internal audience/source fields to client frames. Ensure cancellation and either loop's failure closes the socket and unregisters exactly once.
 
-- [ ] **Step 5: Register the hub and recording publisher, run focused suites, and commit**
+- [x] **Step 5: Register the hub and recording publisher, run focused suites, and commit**
 
 Register `ConversationWebSocketHub` as a singleton and expose it as `IConversationRealtimePublisher` in `Program.cs`; keep WebSocket routes unmapped until Task 3.
 
@@ -161,41 +161,41 @@ git commit -m "feat: add realtime publisher and bounded WebSocket hub" -m "Co-au
 **Files:**
 - Create: `backend-dotnet/src/AiCs.Api/Realtime/ConversationWebSocketEndpoint.cs`
 - Create: `backend-dotnet/src/AiCs.Api/Controllers/VisitorController.cs`
-- Modify: `backend-dotnet/src/AiCs.Api/Authorization/AgentPermissionSupport.cs`
 - Modify: `backend-dotnet/src/AiCs.Api/Program.cs`
 - Create: `backend-dotnet/tests/AiCs.Api.ContractTests/ConversationWebSocketContractTests.cs`
-- Modify: `backend-dotnet/tests/AiCs.Api.ContractTests/PostgreSqlApiFixture.cs`
+
+`AgentPermissionSupport` already owns HTTP caller authorization, while WebSocket agents authenticate with query-string tokens; the existing PostgreSQL fixture also already exposes `Server.CreateWebSocketClient()`, so neither file needed modification.
 
 **Interfaces:**
 - `ConversationWebSocketEndpoint.HandleAsync(HttpContext context, CancellationToken cancellationToken)`.
-- Visitor route response is an array of `{ id, nickname, avatar_url }` from distinct locally connected users with role `admin` or `agent`.
+- Visitor route response is `{ "agents": [{ id, nickname, avatar_url }] }`, matching the pinned Go handler and existing frontend contract; list distinct locally connected users with role `admin` or `agent`.
 - Handshake failures are JSON `{"error":"..."}` responses before upgrade. Visitor token precedence is query `access_token`, then header `X-Conversation-Token`.
 
-- [ ] **Step 1: Add failing production-host contract tests**
+- [x] **Step 1: Add failing production-host contract tests**
 
-Use `ApiTestFactory.Server.CreateWebSocketClient()` and its real PostgreSQL fixture. Test both `/ws` and `/api/ws`; missing/malformed conversation IDs; visitor invalid/missing token; valid visitor token from an arbitrary Origin; missing/invalid/mismatched agent ID/token; missing user; unsupported role; non-admin without `chat`; permitted agent and admin. Assert failure status/body before a protocol upgrade.
+Use `ApiTestFactory.Server.CreateWebSocketClient()` and its real PostgreSQL fixture. Test both `/ws` and `/api/ws`; missing/malformed conversation IDs; visitor invalid/missing token; valid visitor token from an arbitrary Origin; missing/invalid/mismatched agent ID/token; missing user; non-admin without `chat`; permitted agent and admin. Assert failure status/body before a protocol upgrade. The endpoint rejects unsupported roles, but the production user model only permits `admin` and `agent`, so that defensive branch cannot be seeded through this fixture.
 
 Send and receive a real `typing_draft` frame and assert exact JSON keys and server-derived sender fields. Create a message/read through existing HTTP routes while sockets are connected; assert `new_message` and `messages_read` frames. Verify connection/disconnection status frames, multiple visitor counts, `last_seen_at` projection updates, one agent-join system message despite reconnect, and both aliases of `/visitor/online-agents`.
 
-- [ ] **Step 2: Run the filtered contract tests and confirm routes are absent**
+- [x] **Step 2: Run the filtered contract tests and confirm routes are absent**
 
 Run: `dotnet test backend-dotnet\tests\AiCs.Api.ContractTests\AiCs.Api.ContractTests.csproj -c Release --filter FullyQualifiedName~ConversationWebSocketContractTests -v minimal`
 
 Expected: new route/upgrade assertions fail before implementation; the API remains buildable.
 
-- [ ] **Step 3: Implement pre-upgrade validation**
+- [x] **Step 3: Implement pre-upgrade validation**
 
 Parse `conversation_id` using Go's unsigned 32-bit query limit; reject malformed/overflow values with HTTP 400. Default `is_visitor=true`; only `true`/`1` select visitor. For visitor mode validate the trimmed query token first and use the header only when the query token is empty. Map missing conversation to 404 and invalid token to 401.
 
 For agent mode require positive `agent_id`, validate `ws_token` with `AgentTokenService`, require token subject to equal `agent_id`, resolve the current role and permissions, require `admin` or `agent`, and require `chat` for non-admins. Only then accept the socket and register the client.
 
-- [ ] **Step 4: Map both aliases and implement presence/join callbacks**
+- [x] **Step 4: Map both aliases and implement presence/join callbacks**
 
 Call `app.UseWebSockets()` before mapping handlers. Map `/ws` and `/api/ws` to the same endpoint and map a `[Route("")]`/`[Route("api")]` visitor controller for `GET /visitor/online-agents`.
 
 On visitor connect, append a last-seen metadata event, then broadcast `visitor_status_update` with `is_online=true` and the updated local count to all local agent sockets. On disconnect, append last-seen; only when the last visitor leaves broadcast `is_online=false` and count zero. Never reopen a closed conversation due only to a connection. On agent connect, register first, then call the idempotent event-backed join-message command; the command publishes only a newly appended message.
 
-- [ ] **Step 5: Run contract tests and commit**
+- [x] **Step 5: Run contract tests and commit**
 
 Run: `dotnet test backend-dotnet\tests\AiCs.Api.ContractTests\AiCs.Api.ContractTests.csproj -c Release --filter FullyQualifiedName~ConversationWebSocketContractTests -v minimal`
 

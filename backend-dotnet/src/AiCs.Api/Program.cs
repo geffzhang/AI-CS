@@ -40,6 +40,7 @@ builder.Services.AddAiCsInfrastructure(
 builder.Services.AddSingleton<ConversationWebSocketHub>();
 builder.Services.AddSingleton<IConversationRealtimePublisher>(provider =>
     provider.GetRequiredService<ConversationWebSocketHub>());
+builder.Services.AddScoped<ConversationWebSocketEndpoint>();
 builder.Services.AddSingleton(provider => new AgentTokenService(
     TimeProvider.System,
     provider.GetRequiredService<EncryptionKeyOptions>().HmacKey));
@@ -88,9 +89,18 @@ if (identityBarrier.IsFailure)
         $"The identity projection did not catch up before serving requests: {identityBarrier.Error.Message}");
 }
 
+app.UseWebSockets(new WebSocketOptions
+{
+    KeepAliveInterval = TimeSpan.FromSeconds(54),
+    KeepAliveTimeout = TimeSpan.FromSeconds(60)
+});
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();
+app.MapGet("/ws", (HttpContext context, ConversationWebSocketEndpoint endpoint, CancellationToken cancellationToken) =>
+    endpoint.HandleAsync(context, cancellationToken));
+app.MapGet("/api/ws", (HttpContext context, ConversationWebSocketEndpoint endpoint, CancellationToken cancellationToken) =>
+    endpoint.HandleAsync(context, cancellationToken));
 app.Run();
 
 public partial class Program

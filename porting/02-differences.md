@@ -8,3 +8,4 @@
 | C02 | Go 硬删除用户记录，而事件源不可变。 | 仅删除投影会使用户 PII 仍能从用户事件恢复。 | 敏感用户事件载荷使用每用户 DEK 加密；删除时销毁包装 DEK 并清除投影，只保留不可识别的事件元数据。 | UserErasureIntegrationTests |
 | C03 | Go 在提交后使用 goroutine 执行副作用，进程退出可能导致副作用丢失。 | Go 路径没有持久消费者 checkpoint。 | 使用持久、幂等的事件投影消费者，保持用户可见的 HTTP 事件形状不变。 | UserProjectionRestartTests |
 | C04 | 新环境不导入 MySQL 或 Milvus 历史数据。 | 已批准目标是全新的 Supabase/PostgreSQL 部署。 | 初始化空投影并只写入新事件，不承诺旧 ID 或历史数据连续性。 | PostgreSqlEventStoreTests |
+| C05 | Go 允许缺少 chat 权限的 agent 建立 WebSocket 连接；.NET 对非管理员客服要求 chat 权限。 | .NET 聊天 API 仅允许拥有 chat 权限的非管理员操作会话，WebSocket 不能绕过同一授权边界。 | 接受安全强化：管理员免检，普通客服没有 chat 时返回 403。此行为有意不同于固定版 Go。 | ConversationWebSocketContractTests.AgentSocketRequiresChatPermissionAndOnlineAgentsAreDistinct |

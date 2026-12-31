@@ -1,0 +1,12 @@
+@baseUrl = http://localhost:5221
+
+### List locally connected agents
+GET {{baseUrl}}/visitor/online-agents
+Accept: application/json
+
+### API-prefixed alias
+GET {{baseUrl}}/api/visitor/online-agents
+Accept: application/json
+
+# WebSocket endpoints: ws://localhost:5221/ws and ws://localhost:5221/api/ws
+# require conversation_id plus a valid visitor access_token or agent_id/ws_token.
