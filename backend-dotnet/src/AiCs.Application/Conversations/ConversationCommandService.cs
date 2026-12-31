@@ -12,7 +12,8 @@ public sealed class ConversationCommandService(
     IConversationIdGenerator ids,
     IConversationEventRepository repository,
     IConversationQueries queries,
-    IVisitorConversationLock visitorLock)
+    IVisitorConversationLock visitorLock,
+    IConversationRealtimePublisher realtimePublisher)
 {
     private static Error Forbidden => Error.Failure("conversation.forbidden", "无权限访问该会话");
 
@@ -328,9 +329,16 @@ public sealed class ConversationCommandService(
             if (append.IsSuccess)
             {
                 var persisted = await queries.MessageAsync(id, messageId.Value, cancellationToken);
-                return persisted.IsSuccess
-                    ? Result.Success<MessageView?>(persisted.Value)
-                    : Result.Failure<MessageView?>(persisted.Error);
+                if (persisted.IsFailure)
+                {
+                    return Result.Failure<MessageView?>(persisted.Error);
+                }
+
+                await realtimePublisher.PublishAsync(
+                    new ConversationRealtimeEvent("new_message", id, persisted.Value),
+                    RealtimeAudience.Conversation,
+                    cancellationToken);
+                return Result.Success<MessageView?>(persisted.Value);
             }
 
             var refreshed = await repository.LoadAsync(id, cancellationToken);
@@ -412,9 +420,25 @@ public sealed class ConversationCommandService(
         }
 
         var append = await repository.AppendAsync(loaded.Value, version, cancellationToken);
-        return append.IsFailure
-            ? Result.Failure<MessageView>(append.Error)
-            : await queries.MessageAsync(id, mid.Value, cancellationToken);
+        if (append.IsFailure)
+        {
+            return Result.Failure<MessageView>(append.Error);
+        }
+
+        var message = await queries.MessageAsync(id, mid.Value, cancellationToken);
+        if (message.IsFailure)
+        {
+            return Result.Failure<MessageView>(message.Error);
+        }
+
+        var realtimeEvent = new ConversationRealtimeEvent("new_message", id, message.Value);
+        await realtimePublisher.PublishAsync(realtimeEvent, RealtimeAudience.Conversation, cancellationToken);
+        if (message.Value.ChatMode == "human")
+        {
+            await realtimePublisher.PublishAsync(realtimeEvent, RealtimeAudience.AllAgents, cancellationToken);
+        }
+
+        return message;
     }
 
     public async Task<Result<MessagesReadView>> MarkMessagesReadAsync(long id, bool readerIsAgent,
@@ -458,9 +482,30 @@ public sealed class ConversationCommandService(
         }
 
         var append = await repository.AppendAsync(loaded.Value, version, cancellationToken);
-        return append.IsFailure
-            ? Result.Failure<MessagesReadView>(append.Error)
-            : await queries.ReadResultAsync(id, readerIsAgent, unread.Value, now, cancellationToken);
+        if (append.IsFailure)
+        {
+            return Result.Failure<MessagesReadView>(append.Error);
+        }
+
+        var result = await queries.ReadResultAsync(id, readerIsAgent, unread.Value, now, cancellationToken);
+        if (result.IsFailure)
+        {
+            return Result.Failure<MessagesReadView>(result.Error);
+        }
+
+        await realtimePublisher.PublishAsync(
+            new ConversationRealtimeEvent(
+                "messages_read",
+                id,
+                new MessagesReadRealtimeData(
+                    id,
+                    result.Value.MessageIds,
+                    readerIsAgent,
+                    result.Value.ReadAt,
+                    result.Value.UnreadCount)),
+            RealtimeAudience.Conversation,
+            cancellationToken);
+        return result;
     }
 
     private async Task<Result<ProtectedPayload>> ProtectAsync<T>(long id, Guid eventId, long version,

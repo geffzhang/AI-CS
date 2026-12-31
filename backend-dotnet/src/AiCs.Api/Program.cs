@@ -5,8 +5,10 @@ using AiCs.Api.Authentication;
 using AiCs.Api.Authorization;
 using AiCs.Api.Configuration;
 using AiCs.Api.Controllers;
+using AiCs.Api.Realtime;
 using AiCs.Api.Serialization;
 using AiCs.Application.Authentication;
+using AiCs.Application.Conversations;
 using AiCs.Infrastructure;
 using AiCs.Infrastructure.Persistence;
 using AiCs.Infrastructure.Security;
@@ -35,6 +37,9 @@ builder.Services.AddAiCsInfrastructure(
     typeof(ConversationClosedEvent),
     typeof(ConversationMessageCreatedEvent),
     typeof(ConversationMessagesReadEvent));
+builder.Services.AddSingleton<ConversationWebSocketHub>();
+builder.Services.AddSingleton<IConversationRealtimePublisher>(provider =>
+    provider.GetRequiredService<ConversationWebSocketHub>());
 builder.Services.AddSingleton(provider => new AgentTokenService(
     TimeProvider.System,
     provider.GetRequiredService<EncryptionKeyOptions>().HmacKey));

@@ -199,7 +199,8 @@ public sealed class ConversationEventRepositoryTests(PostgreSqlFixture fixture)
             services.GetRequiredService<IConversationIdGenerator>(),
             repository,
             services.GetRequiredService<IConversationQueries>(),
-            services.GetRequiredService<IVisitorConversationLock>());
+            services.GetRequiredService<IVisitorConversationLock>(),
+            services.GetRequiredService<IConversationRealtimePublisher>());
 
         var touched = await touchCommands.TouchVisitorAsync(conversationId, CancellationToken.None);
 
@@ -287,8 +288,11 @@ public sealed class ConversationEventRepositoryTests(PostgreSqlFixture fixture)
         var queries = services.GetRequiredService<IConversationQueries>();
         var ids = services.GetRequiredService<IConversationIdGenerator>();
         var visitorLock = services.GetRequiredService<IVisitorConversationLock>();
-        var first = new ConversationCommandService(TimeProvider.System, ids, racingRepository, queries, visitorLock);
-        var second = new ConversationCommandService(TimeProvider.System, ids, racingRepository, queries, visitorLock);
+        var publisher = services.GetRequiredService<IConversationRealtimePublisher>();
+        var first = new ConversationCommandService(
+            TimeProvider.System, ids, racingRepository, queries, visitorLock, publisher);
+        var second = new ConversationCommandService(
+            TimeProvider.System, ids, racingRepository, queries, visitorLock, publisher);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
 
         var results = await Task.WhenAll(
@@ -370,6 +374,137 @@ public sealed class ConversationEventRepositoryTests(PostgreSqlFixture fixture)
             .LoadAsync(conversationId, CancellationToken.None);
         Assert.True(afterVersion.IsSuccess, afterVersion.Error?.Message);
         Assert.Equal(beforeVersion.Value.AggregateVersion, afterVersion.Value.AggregateVersion);
+    }
+
+    [Fact]
+    public async Task HumanMessagePublishesToConversationAndAllAgentsAfterAppend()
+    {
+        await using var host = await ConversationIntegrationTestHost.StartAsync(
+            await fixture.CreateIsolatedDatabaseAsync());
+        var services = host.Services;
+        var commands = services.GetRequiredService<ConversationCommandService>();
+        var initialized = await commands.InitializeAsync(new(87, "human"), new(), CancellationToken.None);
+        Assert.True(initialized.IsSuccess, initialized.Error?.Message);
+        host.RealtimePublisher.Clear();
+
+        var message = await commands.CreateMessageAsync(
+            new(initialized.Value.ConversationId, "visitor text", false),
+            ConversationActor.Visitor(initialized.Value.ConversationId),
+            initialized.Value.AccessToken,
+            CancellationToken.None);
+
+        Assert.True(message.IsSuccess, message.Error?.Message);
+        var published = host.RealtimePublisher.Events;
+        Assert.Equal(2, published.Count);
+        Assert.All(published, item =>
+        {
+            Assert.Equal("new_message", item.Message.Type);
+            Assert.Equal(initialized.Value.ConversationId, item.Message.ConversationId);
+            Assert.Equal(message.Value.Id, Assert.IsType<MessageView>(item.Message.Data).Id);
+        });
+        Assert.Equal(RealtimeAudience.Conversation, published[0].Audience);
+        Assert.Equal(RealtimeAudience.AllAgents, published[1].Audience);
+    }
+
+    [Fact]
+    public async Task ReadReceiptPublishesOnlyAfterAnUnreadMessageIsAppended()
+    {
+        await using var host = await ConversationIntegrationTestHost.StartAsync(
+            await fixture.CreateIsolatedDatabaseAsync());
+        var commands = host.Services.GetRequiredService<ConversationCommandService>();
+        var initialized = await commands.InitializeAsync(new(89, "human"), new(), CancellationToken.None);
+        Assert.True(initialized.IsSuccess, initialized.Error?.Message);
+        var conversationId = initialized.Value.ConversationId;
+        var message = await commands.CreateMessageAsync(
+            new(conversationId, "visitor text", false),
+            ConversationActor.Visitor(conversationId),
+            initialized.Value.AccessToken,
+            CancellationToken.None);
+        Assert.True(message.IsSuccess, message.Error?.Message);
+        host.RealtimePublisher.Clear();
+
+        var read = await commands.MarkMessagesReadAsync(
+            conversationId,
+            readerIsAgent: true,
+            ConversationActor.Agent(23),
+            CancellationToken.None);
+
+        Assert.True(read.IsSuccess, read.Error?.Message);
+        var published = Assert.Single(host.RealtimePublisher.Events);
+        Assert.Equal("messages_read", published.Message.Type);
+        Assert.Equal(RealtimeAudience.Conversation, published.Audience);
+        var data = Assert.IsType<MessagesReadRealtimeData>(published.Message.Data);
+        Assert.Equal(conversationId, data.ConversationId);
+        Assert.Equal([message.Value.Id], data.MessageIds);
+        Assert.True(data.ReaderIsAgent);
+        Assert.Equal(read.Value.ReadAt, data.ReadAt);
+        Assert.Equal(read.Value.UnreadCount, data.UnreadCount);
+
+        host.RealtimePublisher.Clear();
+        var unchanged = await commands.MarkMessagesReadAsync(
+            conversationId,
+            readerIsAgent: true,
+            ConversationActor.Agent(23),
+            CancellationToken.None);
+        Assert.True(unchanged.IsSuccess, unchanged.Error?.Message);
+        Assert.Empty(host.RealtimePublisher.Events);
+    }
+
+    [Fact]
+    public async Task FailedMessageAppendDoesNotPublishRealtimeEvents()
+    {
+        var connectionString = await fixture.CreateIsolatedDatabaseAsync();
+        await using var setup = await ConversationIntegrationTestHost.StartAsync(connectionString);
+        var initialized = await setup.Services.GetRequiredService<ConversationCommandService>()
+            .InitializeAsync(new(90, "human"), new(), CancellationToken.None);
+        Assert.True(initialized.IsSuccess, initialized.Error?.Message);
+
+        await using var failing = await ConversationIntegrationTestHost.StartAsync(
+            connectionString,
+            failFirstAppend: true);
+        var conversationId = initialized.Value.ConversationId;
+        var result = await failing.Services.GetRequiredService<ConversationCommandService>()
+            .CreateMessageAsync(
+                new(conversationId, "not persisted", false),
+                ConversationActor.Visitor(conversationId),
+                initialized.Value.AccessToken,
+                CancellationToken.None);
+
+        Assert.True(result.IsFailure);
+        Assert.Empty(failing.RealtimePublisher.Events);
+    }
+
+    [Fact]
+    public async Task AgentJoinPublishesOnlyWhenItsMessageIsNew()
+    {
+        await using var host = await ConversationIntegrationTestHost.StartAsync(
+            await fixture.CreateIsolatedDatabaseAsync());
+        var commands = host.Services.GetRequiredService<ConversationCommandService>();
+        var initialized = await commands.InitializeAsync(new(91, "human"), new(), CancellationToken.None);
+        Assert.True(initialized.IsSuccess, initialized.Error?.Message);
+        host.RealtimePublisher.Clear();
+
+        var created = await commands.CreateAgentJoinedMessageAsync(
+            initialized.Value.ConversationId,
+            26,
+            "Agent Five",
+            CancellationToken.None);
+
+        Assert.True(created.IsSuccess, created.Error?.Message);
+        Assert.NotNull(created.Value);
+        var published = Assert.Single(host.RealtimePublisher.Events);
+        Assert.Equal("new_message", published.Message.Type);
+        Assert.Equal(RealtimeAudience.Conversation, published.Audience);
+        Assert.Equal(created.Value.Id, Assert.IsType<MessageView>(published.Message.Data).Id);
+
+        var duplicate = await commands.CreateAgentJoinedMessageAsync(
+            initialized.Value.ConversationId,
+            26,
+            "Agent Five",
+            CancellationToken.None);
+        Assert.True(duplicate.IsSuccess, duplicate.Error?.Message);
+        Assert.Null(duplicate.Value);
+        Assert.Single(host.RealtimePublisher.Events);
     }
 
     [Fact]

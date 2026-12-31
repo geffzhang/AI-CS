@@ -1,3 +1,4 @@
+using AiCs.Application.Conversations;
 using AiCs.Domain.Conversations.Events;
 using AiCs.Domain.Users.Events;
 using AiCs.Infrastructure;
@@ -8,6 +9,7 @@ using Compendium.Core.EventSourcing;
 using Compendium.Core.Results;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using System.Collections.Concurrent;
 using System.Reflection;
 using System.Security.Cryptography;
 
@@ -20,18 +22,21 @@ internal sealed class ConversationIntegrationTestHost : IAsyncDisposable
     private readonly ConversationBarrierProjection _barrierProjection;
     private readonly GatedAggregateDataKeyStore? _dataKeyStoreGate;
     private readonly FirstProtectFailureEventPayloadProtector? _payloadProtectorGate;
+    public RecordingConversationRealtimePublisher RealtimePublisher { get; }
     private bool _stopped;
 
     private ConversationIntegrationTestHost(
         IHost host,
         ConversationBarrierProjection barrierProjection,
         GatedAggregateDataKeyStore? dataKeyStoreGate,
-        FirstProtectFailureEventPayloadProtector? payloadProtectorGate)
+        FirstProtectFailureEventPayloadProtector? payloadProtectorGate,
+        RecordingConversationRealtimePublisher realtimePublisher)
     {
         _host = host;
         _barrierProjection = barrierProjection;
         _dataKeyStoreGate = dataKeyStoreGate;
         _payloadProtectorGate = payloadProtectorGate;
+        RealtimePublisher = realtimePublisher;
     }
 
     public IServiceProvider Services => _host.Services;
@@ -92,6 +97,8 @@ internal sealed class ConversationIntegrationTestHost : IAsyncDisposable
             var builder = Host.CreateApplicationBuilder();
             var barrierProjection = new ConversationBarrierProjection();
             builder.Services.AddSingleton<IOrderedProjection>(barrierProjection);
+            var realtimePublisher = new RecordingConversationRealtimePublisher();
+            builder.Services.AddSingleton<IConversationRealtimePublisher>(realtimePublisher);
             builder.Services.AddAiCsInfrastructure(
                 connectionString,
                 typeof(UserCreatedEvent),
@@ -136,7 +143,8 @@ internal sealed class ConversationIntegrationTestHost : IAsyncDisposable
                 host,
                 barrierProjection,
                 dataKeyStoreGate,
-                payloadProtectorGate);
+                payloadProtectorGate,
+                realtimePublisher);
         }
         finally
         {
@@ -480,5 +488,25 @@ internal sealed class ConversationIntegrationTestHost : IAsyncDisposable
 
             return targetMethod.Invoke(_inner, args);
         }
+    }
+
+    internal sealed class RecordingConversationRealtimePublisher : IConversationRealtimePublisher
+    {
+        private readonly ConcurrentQueue<(ConversationRealtimeEvent Message, RealtimeAudience Audience)> _events = new();
+
+        public IReadOnlyList<(ConversationRealtimeEvent Message, RealtimeAudience Audience)> Events =>
+            _events.ToArray();
+
+        public Task PublishAsync(
+            ConversationRealtimeEvent message,
+            RealtimeAudience audience,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            _events.Enqueue((message, audience));
+            return Task.CompletedTask;
+        }
+
+        public void Clear() => _events.Clear();
     }
 }
