@@ -23,7 +23,7 @@ public sealed class AiConfigurationCommandService(
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (actorUserId <= 0 || userId <= 0)
+        if (actorUserId <= 0 || userId < 0)
         {
             return Invalid<AiConfigurationView>();
         }

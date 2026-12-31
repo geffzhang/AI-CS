@@ -34,6 +34,10 @@ public sealed record AiConfigurationSnapshot(
 
 public interface IAiConfigurationQueries
 {
+    Task<Result<AiConfigurationView?>> FindByIdAsync(
+        long id,
+        CancellationToken cancellationToken);
+
     Task<Result<AiConfigurationView?>> FindAsync(
         long userId,
         long id,

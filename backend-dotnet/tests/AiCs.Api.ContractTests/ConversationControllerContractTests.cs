@@ -92,7 +92,8 @@ public sealed class ConversationControllerContractTests(PostgreSqlApiFixture fix
         async Task Error(HttpResponseMessage response, HttpStatusCode status, string message) =>
             Assert.Equal(message, (await JsonAsync(response, status)).GetProperty("error").GetString());
 
-        await Error(await client.GetAsync(prefix + "/conversations/ai-models"), HttpStatusCode.NotImplemented, "AI 模型列表暂未实现");
+        var models = await JsonAsync(await client.GetAsync(prefix + "/conversations/ai-models"));
+        Assert.True(models.GetProperty("models").ValueKind == System.Text.Json.JsonValueKind.Array);
         await Error(await client.PostAsJsonAsync(prefix + "/conversation/init", new { visitor_id = 7, chat_mode = "ai" }),
             HttpStatusCode.NotImplemented, "AI 模式暂未实现");
         await JsonAsync(await client.PostAsJsonAsync(prefix + "/conversation/init", new { visitor_id = 7, chat_mode = "other" }),

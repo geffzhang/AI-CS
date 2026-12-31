@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json.Serialization;
 using AiCs.Api.Authorization;
+using AiCs.Application.AiConfigurations;
 using AiCs.Application.Conversations;
 using Microsoft.AspNetCore.Mvc;
 using static AiCs.Api.Serialization.GoTimestampJsonConverter;
@@ -11,7 +12,7 @@ namespace AiCs.Api.Controllers;
 [Route("")]
 [Route("api")]
 public sealed class ConversationController(ConversationCommandService commands, IConversationQueries queries,
-    AgentPermissionSupport permissions) : ControllerBase
+    AgentPermissionSupport permissions, IAiConfigurationQueries aiConfigurations) : ControllerBase
 {
     [HttpPost("conversation/init")]
     public async Task<IActionResult> Initialize(CancellationToken cancellationToken)
@@ -35,7 +36,19 @@ public sealed class ConversationController(ConversationCommandService commands, 
     }
 
     [HttpGet("conversations/ai-models")]
-    public IActionResult Models() => ApiControllerSupport.Error(this, 501, "AI 模型列表暂未实现");
+    public async Task<IActionResult> Models(CancellationToken cancellationToken)
+    {
+        var modelType = Request.Query["model_type"].FirstOrDefault();
+        if (string.IsNullOrEmpty(modelType))
+        {
+            modelType = "text";
+        }
+
+        var result = await aiConfigurations.ListPublicAsync(modelType, cancellationToken);
+        return result.IsSuccess
+            ? Ok(new { Models = result.Value })
+            : ApiControllerSupport.Error(this, 500, "查询失败");
+    }
 
     [HttpPost("conversations/internal")]
     public async Task<IActionResult> Internal(CancellationToken cancellationToken)
