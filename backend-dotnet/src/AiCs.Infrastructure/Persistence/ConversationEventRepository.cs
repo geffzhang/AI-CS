@@ -75,6 +75,94 @@ public sealed class ConversationEventRepository(
         }
     }
 
+    public async Task<Result<bool>> HasAiReplyAsync(
+        long conversationId,
+        long sourceMessageId,
+        CancellationToken cancellationToken)
+    {
+        if (conversationId <= 0 || sourceMessageId <= 0)
+        {
+            return Result.Failure<bool>(Error.Validation(
+                "conversation.ai_reply.lookup_invalid",
+                "Positive conversation and source message IDs are required."));
+        }
+
+        var historyResult = await ReadHistoryAsync(conversationId, cancellationToken).ConfigureAwait(false);
+        if (historyResult.IsFailure)
+        {
+            return Result.Failure<bool>(historyResult.Error);
+        }
+
+        var restored = ConversationAggregate.Restore(
+            conversationId,
+            historyResult.Value.Cast<DomainEventBase>());
+        if (restored.IsFailure)
+        {
+            return Result.Failure<bool>(restored.Error);
+        }
+
+        var replies = historyResult.Value
+            .OfType<ConversationMessageCreatedEvent>()
+            .Where(message => message.IsAiReply)
+            .ToArray();
+        if (replies.Length == 0)
+        {
+            return Result.Success(false);
+        }
+
+        var keyResult = await keyStore.GetAsync(
+            ConversationAggregate.AggregateType,
+            FormatId(conversationId),
+            cancellationToken).ConfigureAwait(false);
+        if (keyResult.IsFailure)
+        {
+            return Result.Failure<bool>(keyResult.Error);
+        }
+
+        var dataKey = keyResult.Value;
+        try
+        {
+            foreach (var reply in replies)
+            {
+                var plaintext = Unprotect(reply, reply.ProtectedPayload, dataKey);
+                if (plaintext.IsFailure)
+                {
+                    return Result.Failure<bool>(plaintext.Error);
+                }
+
+                try
+                {
+                    var payload = JsonSerializer.Deserialize<MessageCreatedPayload>(
+                        plaintext.Value,
+                        JsonOptions);
+                    if (payload is null || payload.MessageId <= 0 || payload.ReplyToMessageId is not > 0)
+                    {
+                        return Result.Failure<bool>(InvalidHistoryError());
+                    }
+
+                    if (payload.ReplyToMessageId == sourceMessageId)
+                    {
+                        return Result.Success(true);
+                    }
+                }
+                catch (JsonException)
+                {
+                    return Result.Failure<bool>(InvalidHistoryError());
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(plaintext.Value);
+                }
+            }
+
+            return Result.Success(false);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(dataKey);
+        }
+    }
+
     public async Task<Result> AppendAsync(
         ConversationAggregate aggregate,
         long expectedVersion,

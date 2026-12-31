@@ -144,26 +144,55 @@ public sealed class ConversationProjectionApplier(
                     throw new InvalidOperationException("Missing public message ID in conversation event.");
                 }
 
+                if (body.ReplyToMessageId is <= 0
+                    || message.IsAiReply != (body.ReplyToMessageId is > 0)
+                    || message.IsAiReply
+                        && (message.SenderId != 0
+                            || !message.SenderIsAgent
+                            || message.MessageType != ConversationAggregate.UserMessageType))
+                {
+                    throw new InvalidOperationException("AI reply event metadata is inconsistent.");
+                }
+
                 command.CommandText = """
                     WITH inserted AS (
                         INSERT INTO messages(id,conversation_id,sender_id,sender_is_agent,content,message_type,
-                            chat_mode,is_read,read_at,created_at,file_url,file_type,file_name,file_size,mime_type,aggregate_version)
-                        SELECT @mid,id,@sender,@agent,@content,@type,chat_mode,@system,
-                            CASE WHEN @system THEN @time END,@time,@url,@fileType,@fileName,@size,@mime,@version
+                            chat_mode,is_read,read_at,created_at,file_url,file_type,file_name,file_size,mime_type,
+                            sources_used,is_ai_generation_failed,reply_to_message_id,aggregate_version)
+                        SELECT @mid,id,@sender,@agent,@content,@type,
+                            CASE WHEN @isAiReply THEN 'ai' ELSE chat_mode END,@system,
+                            CASE WHEN @system THEN @time END,@time,@url,@fileType,@fileName,@size,@mime,
+                            @sources,@failed,@reply,@version
                         FROM conversations WHERE id=@id RETURNING conversation_id
+                    ), queued AS (
+                        INSERT INTO ai_generation_jobs(source_message_id,conversation_id,ai_configuration_id,
+                            status,attempt_count,created_at,updated_at)
+                        SELECT @mid,c.id,c.ai_config_id,'pending',0,@time,@time
+                        FROM inserted i JOIN conversations c ON c.id=i.conversation_id
+                        WHERE c.chat_mode='ai' AND c.ai_config_id IS NOT NULL
+                            AND NOT @agent AND @type='user_message'
+                    ), completed AS (
+                        UPDATE ai_generation_jobs job
+                        SET status='completed',lease_expires_at=NULL,updated_at=@time
+                        FROM inserted i
+                        WHERE @isAiReply AND job.source_message_id=@reply
+                            AND job.conversation_id=i.conversation_id
+                        RETURNING job.source_message_id
                     )
                     UPDATE conversations SET
                         status='open', updated_at=@time, aggregate_version=@version,
                         last_seen_at=CASE WHEN @agent THEN last_seen_at ELSE @time END,
-                        agent_id=CASE WHEN @agent AND agent_id=0 THEN @sender ELSE agent_id END,
-                        agent_participated=agent_participated OR @agent,
+                        agent_id=CASE WHEN @agent AND NOT @isAiReply AND agent_id=0 THEN @sender ELSE agent_id END,
+                        agent_participated=agent_participated OR (@agent AND NOT @isAiReply),
                         unread_count=unread_count + CASE WHEN @agent OR @system THEN 0 ELSE 1 END
-                    FROM inserted WHERE id=inserted.conversation_id
+                    FROM inserted
+                    WHERE id=inserted.conversation_id AND (NOT @isAiReply OR EXISTS (SELECT 1 FROM completed))
                     """;
                 p.AddWithValue("mid", body.MessageId);
                 p.AddWithValue("sender", message.SenderId);
                 p.AddWithValue("agent", message.SenderIsAgent);
                 p.AddWithValue("type", message.MessageType);
+                p.AddWithValue("isAiReply", message.IsAiReply);
                 p.AddWithValue("system", message.MessageType == ConversationAggregate.SystemMessageType);
                 p.AddWithValue("content", body.Content);
                 p.AddWithValue("url", (object?)body.FileUrl ?? DBNull.Value);
@@ -171,6 +200,9 @@ public sealed class ConversationProjectionApplier(
                 p.AddWithValue("fileName", (object?)body.FileName ?? DBNull.Value);
                 p.AddWithValue("size", (object?)body.FileSize ?? DBNull.Value);
                 p.AddWithValue("mime", (object?)body.MimeType ?? DBNull.Value);
+                p.AddWithValue("sources", body.SourcesUsed ?? "");
+                p.AddWithValue("failed", body.IsAiGenerationFailed);
+                p.AddWithValue("reply", (object?)body.ReplyToMessageId ?? DBNull.Value);
                 break;
             case ConversationMessagesReadEvent read:
                 command.CommandText = """

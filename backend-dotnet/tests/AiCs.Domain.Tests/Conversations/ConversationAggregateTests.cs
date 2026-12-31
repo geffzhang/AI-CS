@@ -165,6 +165,56 @@ public sealed class ConversationAggregateTests
     }
 
     [Fact]
+    public void AiReplyUsesAgentSenderZeroAndRestoresFromItsMessageEvent()
+    {
+        var created = ConversationAggregate.Create(
+            42,
+            ConversationAggregate.AiChatMode,
+            Now,
+            CreatedEventId,
+            Payload,
+            aiConfigId: 9001);
+        Assert.True(created.IsSuccess, created.Error?.Message);
+        var conversation = created.Value;
+        Assert.True(conversation.ChangeChatMode(
+            ConversationAggregate.HumanChatMode,
+            null,
+            InitialMessageOneId,
+            Now.AddMinutes(1)).IsSuccess);
+
+        var reply = conversation.CreateAiReply(
+            123,
+            InitialMessageOneId,
+            Payload,
+            Now.AddMinutes(2));
+
+        Assert.True(reply.IsSuccess, reply.Error?.Message);
+        var message = Assert.IsType<ConversationMessageCreatedEvent>(Assert.Single(reply.Value));
+        Assert.Equal(0, message.SenderId);
+        Assert.True(message.SenderIsAgent);
+        Assert.Equal(ConversationAggregate.UserMessageType, message.MessageType);
+        Assert.True(message.IsAiReply);
+        var restored = ConversationAggregate.Restore(42, conversation.PendingEvents);
+        Assert.True(restored.IsSuccess, restored.Error?.Message);
+        Assert.Equal(conversation.AggregateVersion, restored.Value.AggregateVersion);
+    }
+
+    [Fact]
+    public void OrdinaryAgentMessagesStillRequireAnAgentId()
+    {
+        var humanConversation = CreateConversation();
+        var ordinaryAgentMessage = humanConversation.CreateMessage(
+            senderId: 0,
+            senderIsAgent: true,
+            messageType: ConversationAggregate.UserMessageType,
+            eventId: InitialMessageTwoId,
+            protectedPayload: Payload,
+            occurredOn: Now.AddMinutes(1));
+
+        Assert.True(ordinaryAgentMessage.IsFailure);
+    }
+
+    [Fact]
     public void MessageTypeCannotCarrySensitiveMessageContent()
     {
         var conversation = CreateConversation();

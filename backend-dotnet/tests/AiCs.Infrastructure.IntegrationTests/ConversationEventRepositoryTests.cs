@@ -1096,6 +1096,12 @@ public sealed class ConversationEventRepositoryTests(PostgreSqlFixture fixture)
             CancellationToken cancellationToken) =>
             inner.LoadAsync(conversationId, cancellationToken);
 
+        public Task<Result<bool>> HasAiReplyAsync(
+            long conversationId,
+            long sourceMessageId,
+            CancellationToken cancellationToken) =>
+            inner.HasAiReplyAsync(conversationId, sourceMessageId, cancellationToken);
+
         public async Task<Result> AppendAsync(
             ConversationAggregate aggregate,
             long expectedVersion,

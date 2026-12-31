@@ -3,6 +3,7 @@ using Compendium.Core.Domain.Primitives;
 using Compendium.Core.EventSourcing;
 using Compendium.Multitenancy;
 using AiCs.Application.AiConfigurations;
+using AiCs.Application.AiChat;
 using AiCs.Application.Conversations;
 using AiCs.Application.Prompts;
 using AiCs.Application.Users;
@@ -77,6 +78,7 @@ public static class DependencyInjection
         services.AddSingleton<IOrderedProjection, PromptSettingsProjectionApplier>();
         services.AddSingleton<IOrderedProjection, ConversationProjectionApplier>();
         services.AddSingleton<IAiConfigurationQueries, PostgreSqlAiConfigurationQueries>();
+        services.AddSingleton<IAiGenerationJobStore, AiGenerationJobStore>();
         services.AddSingleton<IAiConfigurationEventRepository, AiConfigurationEventRepository>();
         services.AddSingleton<AiConfigurationCommandService>();
         services.AddSingleton<IAiConfigurationCommandService>(provider =>

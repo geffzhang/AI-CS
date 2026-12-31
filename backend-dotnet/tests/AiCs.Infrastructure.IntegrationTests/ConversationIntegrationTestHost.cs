@@ -90,7 +90,8 @@ internal sealed class ConversationIntegrationTestHost : IAsyncDisposable
         bool failFirstAppend = false,
         bool pauseConversationKeyDeletion = false,
         bool failFirstProtect = false,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        long? failProjectionAfterApplyAtVersion = null)
     {
         var previousKey = Environment.GetEnvironmentVariable("ENCRYPTION_KEY");
         Environment.SetEnvironmentVariable("ENCRYPTION_KEY", SyntheticEncryptionKey);
@@ -99,6 +100,12 @@ internal sealed class ConversationIntegrationTestHost : IAsyncDisposable
             var builder = Host.CreateApplicationBuilder();
             var barrierProjection = new ConversationBarrierProjection();
             builder.Services.AddSingleton<IOrderedProjection>(barrierProjection);
+            if (failProjectionAfterApplyAtVersion is long failVersion)
+            {
+                builder.Services.AddSingleton<IProjectionWriteInterceptor>(
+                    new FailOnceProjectionWriteInterceptor(failVersion));
+            }
+
             var realtimePublisher = new RecordingConversationRealtimePublisher();
             builder.Services.AddSingleton<IConversationRealtimePublisher>(realtimePublisher);
             builder.Services.AddAiCsInfrastructure(
@@ -345,6 +352,28 @@ internal sealed class ConversationIntegrationTestHost : IAsyncDisposable
         {
             _releaseFirstPayloadProtection.Set();
             _releaseFirstPayloadProtection.Dispose();
+        }
+    }
+
+    private sealed class FailOnceProjectionWriteInterceptor(long failVersion) : IProjectionWriteInterceptor
+    {
+        private int _failed;
+
+        public Task AfterWriteAsync(
+            ProjectionWriteStage stage,
+            string projectionName,
+            string streamId,
+            long streamVersion,
+            CancellationToken cancellationToken)
+        {
+            if (stage == ProjectionWriteStage.ProjectionApplied
+                && streamVersion == failVersion
+                && Interlocked.Exchange(ref _failed, 1) == 0)
+            {
+                throw new InvalidOperationException("The test injected a projection transaction failure.");
+            }
+
+            return Task.CompletedTask;
         }
     }
 

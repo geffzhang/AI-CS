@@ -10,6 +10,11 @@ public interface IConversationEventRepository
         long conversationId,
         CancellationToken cancellationToken);
 
+    Task<Result<bool>> HasAiReplyAsync(
+        long conversationId,
+        long sourceMessageId,
+        CancellationToken cancellationToken);
+
     Task<Result> AppendAsync(
         ConversationAggregate aggregate,
         long expectedVersion,

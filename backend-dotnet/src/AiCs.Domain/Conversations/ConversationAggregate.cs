@@ -349,6 +349,53 @@ public sealed class ConversationAggregate
         return LastEventResult();
     }
 
+    public Result<IReadOnlyList<DomainEventBase>> CreateAiReply(
+        long sourceMessageId,
+        Guid eventId,
+        ProtectedPayload? protectedPayload,
+        DateTimeOffset occurredOn)
+    {
+        if (sourceMessageId <= 0)
+        {
+            return Result.Failure<IReadOnlyList<DomainEventBase>>(Error.Validation(
+                "conversation.ai_reply.source_invalid",
+                "AI replies require a positive source message ID."));
+        }
+
+        if (State.Status == ClosedStatus)
+        {
+            return Result.Failure<IReadOnlyList<DomainEventBase>>(Error.Failure(
+                "conversation.closed",
+                "An AI reply cannot be added to a closed conversation."));
+        }
+
+        if (protectedPayload is null)
+        {
+            return Result.Failure<IReadOnlyList<DomainEventBase>>(Error.Validation(
+                "conversation.message.payload_required",
+                "A protected message payload is required."));
+        }
+
+        if (eventId == Guid.Empty)
+        {
+            return Result.Failure<IReadOnlyList<DomainEventBase>>(Error.Validation(
+                "conversation.message.event_id_invalid",
+                "A non-empty message event ID is required."));
+        }
+
+        AddEvent(new ConversationMessageCreatedEvent(
+            eventId,
+            Id,
+            checked(AggregateVersion + 1),
+            occurredOn,
+            senderId: 0,
+            senderIsAgent: true,
+            UserMessageType,
+            protectedPayload,
+            isAiReply: true));
+        return LastEventResult();
+    }
+
     public Result<IReadOnlyList<DomainEventBase>> MarkMessagesRead(
         IEnumerable<long>? messageIds,
         bool readerIsAgent,
@@ -465,15 +512,20 @@ public sealed class ConversationAggregate
                 return Result.Success();
 
             case ConversationMessageCreatedEvent message
-                when message.SenderId >= 0
-                    && (message.SenderIsAgent ? message.SenderId > 0 : message.SenderId == 0)
+                when (message.IsAiReply
+                        ? message.SenderId == 0 && message.SenderIsAgent
+                        : message.SenderId >= 0
+                            && (message.SenderIsAgent ? message.SenderId > 0 : message.SenderId == 0))
                     && IsValidMessageType(message.MessageType)
+                    && (!message.IsAiReply || message.MessageType == UserMessageType)
                     && message.ProtectedPayload is not null
                     && !(State.Status == ClosedStatus && message.SenderIsAgent):
                 State = State with
                 {
                     Status = State.Status == ClosedStatus ? OpenStatus : State.Status,
-                    AgentId = message.SenderIsAgent && State.AgentId is null ? message.SenderId : State.AgentId,
+                    AgentId = message.SenderIsAgent && !message.IsAiReply && State.AgentId is null
+                        ? message.SenderId
+                        : State.AgentId,
                     UpdatedAt = message.OccurredOn,
                     AggregateVersion = message.AggregateVersion
                 };

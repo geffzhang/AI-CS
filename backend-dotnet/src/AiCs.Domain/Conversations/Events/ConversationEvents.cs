@@ -211,13 +211,15 @@ public sealed class ConversationMessageCreatedEvent : ConversationDomainEvent
         long senderId,
         bool senderIsAgent,
         string messageType,
-        ProtectedPayload protectedPayload)
+        ProtectedPayload protectedPayload,
+        bool isAiReply = false)
         : base(eventId, conversationId, aggregateVersion, occurredOn)
     {
         SenderId = senderId;
         SenderIsAgent = senderIsAgent;
         MessageType = messageType;
         ProtectedPayload = protectedPayload;
+        IsAiReply = isAiReply;
     }
 
     [JsonConstructor]
@@ -232,13 +234,15 @@ public sealed class ConversationMessageCreatedEvent : ConversationDomainEvent
         long senderId,
         bool senderIsAgent,
         string messageType,
-        ProtectedPayload protectedPayload)
+        ProtectedPayload protectedPayload,
+        bool isAiReply = false)
         : base(eventId, aggregateId, aggregateType, occurredOn, aggregateVersion, eventVersion, conversationId)
     {
         SenderId = senderId;
         SenderIsAgent = senderIsAgent;
         MessageType = messageType;
         ProtectedPayload = protectedPayload;
+        IsAiReply = isAiReply;
     }
 
     public long SenderId { get; }
@@ -248,6 +252,8 @@ public sealed class ConversationMessageCreatedEvent : ConversationDomainEvent
     public string MessageType { get; }
 
     public ProtectedPayload ProtectedPayload { get; }
+
+    public bool IsAiReply { get; }
 }
 
 public sealed class ConversationMessagesReadEvent : ConversationDomainEvent

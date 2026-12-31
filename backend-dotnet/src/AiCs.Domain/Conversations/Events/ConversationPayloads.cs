@@ -33,7 +33,10 @@ public sealed record MessageCreatedPayload(
     string? FileType,
     string? FileName,
     long? FileSize,
-    string? MimeType);
+    string? MimeType,
+    string? SourcesUsed = null,
+    bool IsAiGenerationFailed = false,
+    long? ReplyToMessageId = null);
 
 public sealed record ConversationInitialMessage(
     Guid EventId,
