@@ -4,6 +4,7 @@ using AiCs.Domain.Conversations.Events;
 using AiCs.Domain.Users.Events;
 using AiCs.Infrastructure.Persistence;
 using AiCs.Infrastructure.Security;
+using Compendium.Core.Results;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using System.Globalization;
@@ -175,6 +176,200 @@ public sealed class ConversationEventRepositoryTests(PostgreSqlFixture fixture)
         Assert.Equal("open", (await queries.DetailAsync(id)).Value.Status);
         Assert.Equal(0, (await service.CreateMessageAsync(new(id, "demo", false), agent, null, default)).Value.SenderId);
         Assert.Equal(reopened.Value, (await queries.MessagesAsync(id)).Value.Single(m => m.Id == reopened.Value.Id));
+    }
+
+    [Fact]
+    public async Task TouchVisitorAppendsLastSeenWithoutReopeningConversation()
+    {
+        await using var host = await ConversationIntegrationTestHost.StartAsync(
+            await fixture.CreateIsolatedDatabaseAsync());
+        var services = host.Services;
+        var commands = services.GetRequiredService<ConversationCommandService>();
+        var initialized = await commands.InitializeAsync(new(82), new(), CancellationToken.None);
+        Assert.True(initialized.IsSuccess, initialized.Error?.Message);
+        var conversationId = initialized.Value.ConversationId;
+        Assert.True((await commands.CloseAsync(conversationId, 23, CancellationToken.None)).IsSuccess);
+
+        var repository = services.GetRequiredService<IConversationEventRepository>();
+        var before = await repository.LoadAsync(conversationId, CancellationToken.None);
+        Assert.True(before.IsSuccess, before.Error?.Message);
+        var touchTime = DateTimeOffset.UtcNow.AddMinutes(1);
+        var touchCommands = new ConversationCommandService(
+            new FixedTimeProvider(touchTime),
+            services.GetRequiredService<IConversationIdGenerator>(),
+            repository,
+            services.GetRequiredService<IConversationQueries>(),
+            services.GetRequiredService<IVisitorConversationLock>());
+
+        var touched = await touchCommands.TouchVisitorAsync(conversationId, CancellationToken.None);
+
+        Assert.True(touched.IsSuccess, touched.Error?.Message);
+        var detail = await services.GetRequiredService<IConversationQueries>()
+            .DetailAsync(conversationId, CancellationToken.None);
+        Assert.True(detail.IsSuccess, detail.Error?.Message);
+        Assert.Equal("closed", detail.Value.Status);
+        Assert.Equal(touchTime.AddTicks(-(touchTime.Ticks % 10)), detail.Value.LastSeenAt);
+        var after = await repository.LoadAsync(conversationId, CancellationToken.None);
+        Assert.True(after.IsSuccess, after.Error?.Message);
+        Assert.Equal(before.Value.AggregateVersion + 1, after.Value.AggregateVersion);
+        var eventStore = services.GetRequiredService<Compendium.Abstractions.EventSourcing.IEventStore>();
+        var history = await eventStore.GetEventsInRangeAsync(
+            ConversationAggregate.StreamId(conversationId),
+            1,
+            after.Value.AggregateVersion,
+            CancellationToken.None);
+        Assert.True(history.IsSuccess, history.Error?.Message);
+        var metadata = Assert.IsType<ConversationMetadataUpdatedEvent>(history.Value[^1]);
+        Assert.Equal(["last_seen_at"], metadata.UpdatedFields);
+    }
+
+    [Fact]
+    public async Task AgentJoinMessageDeduplicatesOnlyTheExactAgentAndContentTuple()
+    {
+        await using var host = await ConversationIntegrationTestHost.StartAsync(
+            await fixture.CreateIsolatedDatabaseAsync());
+        var services = host.Services;
+        var commands = services.GetRequiredService<ConversationCommandService>();
+        var queries = services.GetRequiredService<IConversationQueries>();
+        var initialized = await commands.InitializeAsync(new(83, "human"), new(), CancellationToken.None);
+        Assert.True(initialized.IsSuccess, initialized.Error?.Message);
+        var conversationId = initialized.Value.ConversationId;
+
+        var first = await commands.CreateAgentJoinedMessageAsync(
+            conversationId, 23, "Agent One", CancellationToken.None);
+        Assert.True(first.IsSuccess, first.Error?.Message);
+        Assert.NotNull(first.Value);
+        Assert.Equal(23, first.Value.SenderId);
+        Assert.True(first.Value.SenderIsAgent);
+        Assert.Equal("system_message", first.Value.MessageType);
+        Assert.Equal("Agent One加入了会话", first.Value.Content);
+        Assert.Equal("human", first.Value.ChatMode);
+        Assert.True(first.Value.IsRead);
+        Assert.NotNull(first.Value.ReadAt);
+
+        var repository = services.GetRequiredService<IConversationEventRepository>();
+        var afterFirst = await repository.LoadAsync(conversationId, CancellationToken.None);
+        Assert.True(afterFirst.IsSuccess, afterFirst.Error?.Message);
+        var duplicate = await commands.CreateAgentJoinedMessageAsync(
+            conversationId, 23, "Agent One", CancellationToken.None);
+        Assert.True(duplicate.IsSuccess, duplicate.Error?.Message);
+        Assert.Null(duplicate.Value);
+        var afterDuplicate = await repository.LoadAsync(conversationId, CancellationToken.None);
+        Assert.True(afterDuplicate.IsSuccess, afterDuplicate.Error?.Message);
+        Assert.Equal(afterFirst.Value.AggregateVersion, afterDuplicate.Value.AggregateVersion);
+
+        var changedName = await commands.CreateAgentJoinedMessageAsync(
+            conversationId, 23, "Agent Two", CancellationToken.None);
+        Assert.True(changedName.IsSuccess, changedName.Error?.Message);
+        Assert.NotNull(changedName.Value);
+        Assert.NotEqual(first.Value.Id, changedName.Value.Id);
+        var joined = (await queries.MessagesAsync(conversationId, cancellationToken: CancellationToken.None))
+            .Value.Where(message =>
+                message.SenderId == 23
+                && message.SenderIsAgent
+                && message.MessageType == "system_message")
+            .ToArray();
+        Assert.Equal(["Agent One加入了会话", "Agent Two加入了会话"], joined.Select(message => message.Content));
+    }
+
+    [Fact]
+    public async Task ConcurrentAgentJoinAttemptsPersistOnlyOneMessage()
+    {
+        await using var host = await ConversationIntegrationTestHost.StartAsync(
+            await fixture.CreateIsolatedDatabaseAsync());
+        var services = host.Services;
+        var commands = services.GetRequiredService<ConversationCommandService>();
+        var initialized = await commands.InitializeAsync(new(84, "human"), new(), CancellationToken.None);
+        Assert.True(initialized.IsSuccess, initialized.Error?.Message);
+        var conversationId = initialized.Value.ConversationId;
+        var repository = services.GetRequiredService<IConversationEventRepository>();
+        var racingRepository = new TwoPartyAppendBarrierRepository(repository);
+        var queries = services.GetRequiredService<IConversationQueries>();
+        var ids = services.GetRequiredService<IConversationIdGenerator>();
+        var visitorLock = services.GetRequiredService<IVisitorConversationLock>();
+        var first = new ConversationCommandService(TimeProvider.System, ids, racingRepository, queries, visitorLock);
+        var second = new ConversationCommandService(TimeProvider.System, ids, racingRepository, queries, visitorLock);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+
+        var results = await Task.WhenAll(
+            first.CreateAgentJoinedMessageAsync(conversationId, 24, "Agent Three", timeout.Token),
+            second.CreateAgentJoinedMessageAsync(conversationId, 24, "Agent Three", timeout.Token));
+
+        Assert.All(results, result => Assert.True(result.IsSuccess, result.Error?.Message));
+        Assert.Single(results, result => result.Value is not null);
+        var messages = await queries.MessagesAsync(
+            conversationId,
+            includeAiMessages: true,
+            cancellationToken: timeout.Token);
+        Assert.True(messages.IsSuccess, messages.Error?.Message);
+        Assert.Single(messages.Value, message =>
+            message.SenderId == 24
+            && message.SenderIsAgent
+            && message.MessageType == "system_message"
+            && message.Content == "Agent Three加入了会话");
+    }
+
+    [Fact]
+    public async Task FailedAgentJoinAppendDoesNotPersistMessage()
+    {
+        var connectionString = await fixture.CreateIsolatedDatabaseAsync();
+        await using var setup = await ConversationIntegrationTestHost.StartAsync(connectionString);
+        var initialized = await setup.Services.GetRequiredService<ConversationCommandService>()
+            .InitializeAsync(new(85), new(), CancellationToken.None);
+        Assert.True(initialized.IsSuccess, initialized.Error?.Message);
+        var conversationId = initialized.Value.ConversationId;
+        var before = await setup.Services.GetRequiredService<IConversationEventRepository>()
+            .LoadAsync(conversationId, CancellationToken.None);
+        Assert.True(before.IsSuccess, before.Error?.Message);
+
+        await using var failing = await ConversationIntegrationTestHost.StartAsync(
+            connectionString,
+            failFirstAppend: true);
+        var result = await failing.Services.GetRequiredService<ConversationCommandService>()
+            .CreateAgentJoinedMessageAsync(conversationId, 25, "Agent Four", CancellationToken.None);
+
+        Assert.True(result.IsFailure);
+        var after = await failing.Services.GetRequiredService<IConversationEventRepository>()
+            .LoadAsync(conversationId, CancellationToken.None);
+        Assert.True(after.IsSuccess, after.Error?.Message);
+        Assert.Equal(before.Value.AggregateVersion, after.Value.AggregateVersion);
+        var messages = await failing.Services.GetRequiredService<IConversationQueries>()
+            .MessagesAsync(conversationId, includeAiMessages: true, CancellationToken.None);
+        Assert.True(messages.IsSuccess, messages.Error?.Message);
+        Assert.DoesNotContain(messages.Value, message => message.Content == "Agent Four加入了会话");
+    }
+
+    [Fact]
+    public async Task FailedVisitorTouchAppendDoesNotChangeLastSeen()
+    {
+        var connectionString = await fixture.CreateIsolatedDatabaseAsync();
+        await using var setup = await ConversationIntegrationTestHost.StartAsync(connectionString);
+        var initialized = await setup.Services.GetRequiredService<ConversationCommandService>()
+            .InitializeAsync(new(86), new(), CancellationToken.None);
+        Assert.True(initialized.IsSuccess, initialized.Error?.Message);
+        var conversationId = initialized.Value.ConversationId;
+        var before = await setup.Services.GetRequiredService<IConversationQueries>()
+            .DetailAsync(conversationId, CancellationToken.None);
+        Assert.True(before.IsSuccess, before.Error?.Message);
+        var beforeVersion = await setup.Services.GetRequiredService<IConversationEventRepository>()
+            .LoadAsync(conversationId, CancellationToken.None);
+        Assert.True(beforeVersion.IsSuccess, beforeVersion.Error?.Message);
+
+        await using var failing = await ConversationIntegrationTestHost.StartAsync(
+            connectionString,
+            failFirstAppend: true);
+        var result = await failing.Services.GetRequiredService<ConversationCommandService>()
+            .TouchVisitorAsync(conversationId, CancellationToken.None);
+
+        Assert.True(result.IsFailure);
+        var after = await failing.Services.GetRequiredService<IConversationQueries>()
+            .DetailAsync(conversationId, CancellationToken.None);
+        Assert.True(after.IsSuccess, after.Error?.Message);
+        Assert.Equal(before.Value.LastSeenAt, after.Value.LastSeenAt);
+        var afterVersion = await failing.Services.GetRequiredService<IConversationEventRepository>()
+            .LoadAsync(conversationId, CancellationToken.None);
+        Assert.True(afterVersion.IsSuccess, afterVersion.Error?.Message);
+        Assert.Equal(beforeVersion.Value.AggregateVersion, afterVersion.Value.AggregateVersion);
     }
 
     [Fact]
@@ -743,5 +938,63 @@ public sealed class ConversationEventRepositoryTests(PostgreSqlFixture fixture)
             """,
             connection);
         return (long)(await command.ExecuteScalarAsync())!;
+    }
+
+    private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => utcNow;
+    }
+
+    private sealed class TwoPartyAppendBarrierRepository(IConversationEventRepository inner)
+        : IConversationEventRepository
+    {
+        private readonly TaskCompletionSource _bothAppending =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _appendCount;
+
+        public Task<Result<ConversationAggregate>> LoadAsync(
+            long conversationId,
+            CancellationToken cancellationToken) =>
+            inner.LoadAsync(conversationId, cancellationToken);
+
+        public async Task<Result> AppendAsync(
+            ConversationAggregate aggregate,
+            long expectedVersion,
+            CancellationToken cancellationToken)
+        {
+            if (Interlocked.Increment(ref _appendCount) == 2)
+            {
+                _bothAppending.TrySetResult();
+            }
+
+            await _bothAppending.Task.WaitAsync(cancellationToken);
+            return await inner.AppendAsync(aggregate, expectedVersion, cancellationToken);
+        }
+
+        public Task<Result<string>> ReadVisitorAccessTokenAsync(
+            long conversationId,
+            CancellationToken cancellationToken) =>
+            inner.ReadVisitorAccessTokenAsync(conversationId, cancellationToken);
+
+        public Task<Result<ProtectedPayload>> ProtectPayloadAsync(
+            long conversationId,
+            Guid eventId,
+            long aggregateVersion,
+            string eventType,
+            ReadOnlyMemory<byte> plaintext,
+            CancellationToken cancellationToken) =>
+            inner.ProtectPayloadAsync(
+                conversationId,
+                eventId,
+                aggregateVersion,
+                eventType,
+                plaintext,
+                cancellationToken);
+
+        public Task<Result> WaitForProjectionAsync(
+            string streamId,
+            long version,
+            CancellationToken cancellationToken) =>
+            inner.WaitForProjectionAsync(streamId, version, cancellationToken);
     }
 }

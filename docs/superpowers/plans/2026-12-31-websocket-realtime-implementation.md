@@ -57,12 +57,12 @@
 
 **Interfaces:**
 - Produce `TouchVisitorAsync(long conversationId, CancellationToken cancellationToken)`.
-- Produce `CreateAgentJoinedMessageAsync(long conversationId, long agentId, string agentName, CancellationToken cancellationToken)`.
+- Produce `Task<Result<MessageView?>> CreateAgentJoinedMessageAsync(long conversationId, long agentId, string agentName, CancellationToken cancellationToken)`, returning the persisted message only when this call appends it and `null` for an exact duplicate.
 - Keep `ConversationCommandService` construction unchanged in this task so the API remains resolvable until Task 2 registers the publisher and hub together.
 
 - [ ] **Step 1: Add failing presence and agent-join integration tests**
 
-Add PostgreSQL-backed command tests that touch visitor presence and create an agent-join system message; assert the event stream and projection match. Add a repeat agent-join test for the same `(conversation_id, agent_id, system_message content)` and assert only one system message event exists. Add a distinct-name case and assert it follows Go's exact-content de-duplication rule. Verify a failed append does not create a presence or join event.
+Add PostgreSQL-backed command tests that touch visitor presence and create an agent-join system message; assert the event stream and projection match. Add a repeat agent-join test for the same `(conversation_id, agent_id, system_message content)` and assert only one system message event exists. Add a distinct-name case and assert it follows Go's exact-content de-duplication rule. Force two join commands to append from the same version and assert only one event is committed. Verify a failed append does not create a presence or join event.
 
 - [ ] **Step 2: Run the focused tests and confirm the missing behavior**
 
@@ -72,7 +72,7 @@ Expected: new tests fail because the presence/join commands do not exist; existi
 
 - [ ] **Step 3: Add event-backed presence and join command behavior**
 
-Add `TouchVisitorAsync` using the existing encrypted `ConversationMetadataUpdatedEvent` with only `LastSeenAt`, keeping closed conversations closed. Add `CreateAgentJoinedMessageAsync`; create a `system_message` with a sequence-allocated message ID, `sender_is_agent=true`, `chat_mode` copied from the conversation (default `human`), `is_read=true`, and `read_at`. Match Go's exact duplicate predicate and retry a stream-version conflict by reloading and checking for the duplicate before returning.
+Add `TouchVisitorAsync` using the existing encrypted `ConversationMetadataUpdatedEvent` with only `LastSeenAt`, keeping closed conversations closed. Add `CreateAgentJoinedMessageAsync`; create a `system_message` with a sequence-allocated message ID, `sender_is_agent=true`, `chat_mode` copied from the conversation (default `human`), `is_read=true`, and `read_at`. Match Go's exact duplicate predicate, return `null` for an existing exact match, and reload/retry once after a concurrent stream-version advance; return the new `MessageView` only when this call appends it.
 
 - [ ] **Step 4: Run focused presence and agent-join tests**
 
@@ -129,7 +129,7 @@ Expected: compile/test failures because the publisher contract and hub do not ex
 
 - [ ] **Step 3: Implement application publication and hub membership**
 
-Add the publisher contract and event/audience records. Inject the publisher into `ConversationCommandService`. After successful message append, query the projected `MessageView`, publish `new_message` to the conversation, and publish it to all agents only for human mode. After a non-empty read append, publish the exact `messages_read` payload (`message_ids`, `reader_is_agent`, `read_at`, `unread_count`, `conversation_id`); publish nothing when there are no unread messages. Require publishers to absorb/log transport failures so a committed command still succeeds.
+Add the publisher contract and event/audience records. Inject the publisher into `ConversationCommandService`. After successful message append, query the projected `MessageView`, publish `new_message` to the conversation, and publish it to all agents only for human mode. Publish the idempotent agent-join message only when `CreateAgentJoinedMessageAsync` returns a newly appended message. After a non-empty read append, publish the exact `messages_read` payload (`message_ids`, `reader_is_agent`, `read_at`, `unread_count`, `conversation_id`); publish nothing when there are no unread messages. Require publishers to absorb/log transport failures so a committed command still succeeds.
 
 Use a lock-protected connection set keyed by conversation ID. Snapshot target connections under the lock, enqueue outside it, and remove/close clients whose bounded queue is full. `AllAgents` includes every non-visitor socket, including multiple tabs, matching Go.
 
@@ -193,7 +193,7 @@ For agent mode require positive `agent_id`, validate `ws_token` with `AgentToken
 
 Call `app.UseWebSockets()` before mapping handlers. Map `/ws` and `/api/ws` to the same endpoint and map a `[Route("")]`/`[Route("api")]` visitor controller for `GET /visitor/online-agents`.
 
-On visitor connect, append a last-seen metadata event, then broadcast `visitor_status_update` with `is_online=true` and the updated local count to all local agent sockets. On disconnect, append last-seen; only when the last visitor leaves broadcast `is_online=false` and count zero. Never reopen a closed conversation due only to a connection. On agent connect, register first, then call the idempotent event-backed join-message command and publish the new message.
+On visitor connect, append a last-seen metadata event, then broadcast `visitor_status_update` with `is_online=true` and the updated local count to all local agent sockets. On disconnect, append last-seen; only when the last visitor leaves broadcast `is_online=false` and count zero. Never reopen a closed conversation due only to a connection. On agent connect, register first, then call the idempotent event-backed join-message command; the command publishes only a newly appended message.
 
 - [ ] **Step 5: Run contract tests and commit**
 

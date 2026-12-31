@@ -228,6 +228,137 @@ public sealed class ConversationCommandService(
             : await repository.AppendAsync(loaded.Value, version, cancellationToken);
     }
 
+    public async Task<Result> TouchVisitorAsync(long id, CancellationToken cancellationToken)
+    {
+        var loaded = await repository.LoadAsync(id, cancellationToken);
+        if (loaded.IsFailure)
+        {
+            return Result.Failure(loaded.Error);
+        }
+
+        var version = loaded.Value.AggregateVersion;
+        var eventId = Guid.NewGuid();
+        var payload = await ProtectAsync(id, eventId, version + 1,
+            ConversationMetadataUpdatedEvent.EventName,
+            new ConversationMetadataUpdatedPayload(null, null, null, null, null, null, null),
+            cancellationToken);
+        if (payload.IsFailure)
+        {
+            return Result.Failure(payload.Error);
+        }
+
+        var updated = loaded.Value.UpdateMetadata(
+            [ConversationMetadataField.LastSeenAt],
+            eventId,
+            payload.Value,
+            clock.GetUtcNow());
+        if (updated.IsFailure)
+        {
+            return Result.Failure(updated.Error);
+        }
+
+        return await repository.AppendAsync(loaded.Value, version, cancellationToken);
+    }
+
+    public async Task<Result<MessageView?>> CreateAgentJoinedMessageAsync(
+        long id,
+        long agentId,
+        string agentName,
+        CancellationToken cancellationToken)
+    {
+        if (agentId <= 0)
+        {
+            return Result.Failure<MessageView?>(Forbidden);
+        }
+
+        var loaded = await repository.LoadAsync(id, cancellationToken);
+        if (loaded.IsFailure)
+        {
+            return Result.Failure<MessageView?>(loaded.Error);
+        }
+
+        var content = $"{agentName}加入了会话";
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var messages = await queries.MessagesAsync(id, includeAiMessages: true, cancellationToken);
+            if (messages.IsFailure)
+            {
+                return Result.Failure<MessageView?>(messages.Error);
+            }
+
+            if (messages.Value.Any(message =>
+                    message.SenderId == agentId
+                    && message.SenderIsAgent
+                    && message.MessageType == ConversationAggregate.SystemMessageType
+                    && message.Content == content))
+            {
+                return Result.Success<MessageView?>(null);
+            }
+
+            var messageId = await ids.NextMessageIdAsync(cancellationToken);
+            if (messageId.IsFailure)
+            {
+                return Result.Failure<MessageView?>(messageId.Error);
+            }
+
+            var expectedVersion = loaded.Value.AggregateVersion;
+            var eventId = Guid.NewGuid();
+            var payload = await ProtectAsync(id, eventId, expectedVersion + 1,
+                ConversationMessageCreatedEvent.EventName,
+                new MessageCreatedPayload(messageId.Value, content, null, null, null, null, null),
+                cancellationToken);
+            if (payload.IsFailure)
+            {
+                return Result.Failure<MessageView?>(payload.Error);
+            }
+
+            var created = loaded.Value.CreateMessage(
+                agentId,
+                senderIsAgent: true,
+                ConversationAggregate.SystemMessageType,
+                eventId,
+                payload.Value,
+                clock.GetUtcNow());
+            if (created.IsFailure)
+            {
+                return Result.Failure<MessageView?>(created.Error);
+            }
+
+            var append = await repository.AppendAsync(loaded.Value, expectedVersion, cancellationToken);
+            if (append.IsSuccess)
+            {
+                var persisted = await queries.MessageAsync(id, messageId.Value, cancellationToken);
+                return persisted.IsSuccess
+                    ? Result.Success<MessageView?>(persisted.Value)
+                    : Result.Failure<MessageView?>(persisted.Error);
+            }
+
+            var refreshed = await repository.LoadAsync(id, cancellationToken);
+            if (refreshed.IsFailure)
+            {
+                return Result.Failure<MessageView?>(refreshed.Error);
+            }
+
+            if (refreshed.Value.AggregateVersion == expectedVersion || attempt == 1)
+            {
+                return Result.Failure<MessageView?>(append.Error);
+            }
+
+            var visible = await repository.WaitForProjectionAsync(
+                ConversationAggregate.StreamId(id),
+                refreshed.Value.AggregateVersion,
+                cancellationToken);
+            if (visible.IsFailure)
+            {
+                return Result.Failure<MessageView?>(visible.Error);
+            }
+
+            loaded = refreshed;
+        }
+
+        throw new InvalidOperationException("The agent-join message retry loop exited unexpectedly.");
+    }
+
     public async Task<Result<MessageView>> CreateMessageAsync(CreateMessageRequest request, ConversationActor actor,
         string? visitorToken, CancellationToken cancellationToken)
     {
