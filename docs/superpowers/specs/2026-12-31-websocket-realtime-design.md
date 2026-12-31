@@ -1,6 +1,6 @@
 # WebSocket Realtime Design
 
-**Status:** Approved design; awaiting written-spec review
+**Status:** Approved
 **Date:** 2026-12-31
 
 ## Goal
