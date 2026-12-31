@@ -1,6 +1,8 @@
 using AiCs.Domain.Users;
 using AiCs.Domain.Users.Events;
 using AiCs.Domain.Conversations.Events;
+using AiCs.Domain.AiConfigurations.Events;
+using AiCs.Domain.Prompts.Events;
 using AiCs.Api.Authentication;
 using AiCs.Api.Authorization;
 using AiCs.Api.Configuration;
@@ -32,6 +34,11 @@ builder.Services.AddAiCsInfrastructure(
     typeof(UserProfileUpdatedEvent),
     typeof(UserPasswordChangedEvent),
     typeof(UserErasedEvent),
+    typeof(AiConfigurationCreatedEvent),
+    typeof(AiConfigurationUpdatedEvent),
+    typeof(AiConfigurationDeletedEvent),
+    typeof(AiConfigurationOwnershipTransferredEvent),
+    typeof(PromptSettingChangedEvent),
     typeof(ConversationCreatedEvent),
     typeof(ConversationMetadataUpdatedEvent),
     typeof(ConversationContactUpdatedEvent),

@@ -2,7 +2,9 @@ using Compendium.Adapters.PostgreSQL.DependencyInjection;
 using Compendium.Core.Domain.Primitives;
 using Compendium.Core.EventSourcing;
 using Compendium.Multitenancy;
+using AiCs.Application.AiConfigurations;
 using AiCs.Application.Conversations;
+using AiCs.Application.Prompts;
 using AiCs.Application.Users;
 using AiCs.Infrastructure.Persistence;
 using AiCs.Infrastructure.Security;
@@ -71,7 +73,19 @@ public static class DependencyInjection
         services.AddSingleton<IEventPayloadProtector, AesGcmEventPayloadProtector>();
 
         services.AddSingleton<IOrderedProjection, UserProjectionApplier>();
+        services.AddSingleton<IOrderedProjection, AiConfigurationProjectionApplier>();
+        services.AddSingleton<IOrderedProjection, PromptSettingsProjectionApplier>();
         services.AddSingleton<IOrderedProjection, ConversationProjectionApplier>();
+        services.AddSingleton<IAiConfigurationQueries, PostgreSqlAiConfigurationQueries>();
+        services.AddSingleton<IAiConfigurationEventRepository, AiConfigurationEventRepository>();
+        services.AddSingleton<AiConfigurationCommandService>();
+        services.AddSingleton<IAiConfigurationCommandService>(provider =>
+            provider.GetRequiredService<AiConfigurationCommandService>());
+        services.AddSingleton<IPromptSettingsQueries, PostgreSqlPromptSettingsQueries>();
+        services.AddSingleton<IPromptSettingsEventRepository, PromptSettingsEventRepository>();
+        services.AddSingleton<PromptSettingsCommandService>();
+        services.AddSingleton<IPromptSettingsCommandService>(provider =>
+            provider.GetRequiredService<PromptSettingsCommandService>());
         services.AddSingleton<IConversationQueries, PostgreSqlConversationQueries>();
         services.AddSingleton<IConversationEventRepository, ConversationEventRepository>();
         services.AddSingleton<IConversationIdGenerator, PostgreSqlConversationIdGenerator>();
@@ -82,7 +96,7 @@ public static class DependencyInjection
         services.AddSingleton<IUserEventRepository, UserEventRepository>();
         services.AddSingleton<IUserQueries, PostgreSqlUserQueries>();
         services.AddSingleton<IUserIdGenerator, PostgreSqlUserIdGenerator>();
-        services.AddSingleton<IAgentConfigurationOwnershipTransfer, NoAgentConfigurationOwnershipTransfer>();
+        services.AddSingleton<IAgentConfigurationOwnershipTransfer, AiConfigurationOwnershipTransfer>();
         services.AddSingleton<UserCommandService>();
 
         return services;

@@ -1,5 +1,7 @@
 using AiCs.Application.Conversations;
+using AiCs.Domain.AiConfigurations.Events;
 using AiCs.Domain.Conversations.Events;
+using AiCs.Domain.Prompts.Events;
 using AiCs.Domain.Users.Events;
 using AiCs.Infrastructure;
 using AiCs.Infrastructure.Persistence;
@@ -105,6 +107,11 @@ internal sealed class ConversationIntegrationTestHost : IAsyncDisposable
                 typeof(UserProfileUpdatedEvent),
                 typeof(UserPasswordChangedEvent),
                 typeof(UserErasedEvent),
+                typeof(AiConfigurationCreatedEvent),
+                typeof(AiConfigurationUpdatedEvent),
+                typeof(AiConfigurationDeletedEvent),
+                typeof(AiConfigurationOwnershipTransferredEvent),
+                typeof(PromptSettingChangedEvent),
                 typeof(ConversationCreatedEvent),
                 typeof(ConversationMetadataUpdatedEvent),
                 typeof(ConversationContactUpdatedEvent),

@@ -661,15 +661,3 @@ public sealed class PostgreSqlUserIdGenerator(NpgsqlDataSource dataSource) : IUs
         }
     }
 }
-
-public sealed class NoAgentConfigurationOwnershipTransfer : IAgentConfigurationOwnershipTransfer
-{
-    public Task<Result<long>> TransferAsync(
-        long deletedUserId,
-        long administratorId,
-        CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        return Task.FromResult(Result.Success(0L));
-    }
-}
