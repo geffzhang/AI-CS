@@ -42,90 +42,94 @@
 | `backend-dotnet/src/AiCs.Api/Program.cs` | Register realtime dependencies, enable WebSockets, and map `/ws` and `/api/ws`. |
 | `backend-dotnet/src/AiCs.Api/appsettings.json` | Non-secret disabled-by-default Redis options and channel. |
 | `backend-dotnet/Directory.Packages.props`, `backend-dotnet/src/AiCs.Api/AiCs.Api.csproj`, and affected `packages.lock.json` files | Centrally manage Redis runtime and test-container package versions. |
-| `backend-dotnet/tests/AiCs.Infrastructure.IntegrationTests/ConversationIntegrationTestHost.cs` | Supply a recording publisher to command/event integration tests. |
+| `backend-dotnet/tests/AiCs.Infrastructure.IntegrationTests/ConversationIntegrationTestHost.cs` | Supply a recording publisher when the application publisher contract is introduced in Task 2. |
 | `backend-dotnet/tests/AiCs.Infrastructure.IntegrationTests/ConversationEventRepositoryTests.cs` | Prove realtime-producing commands append/query the expected events and only publish after commit. |
 | `backend-dotnet/tests/AiCs.Api.ContractTests/ConversationWebSocketContractTests.cs` | Exercise real API handshakes, frames, route aliases, permission checks, message/read/presence events, and online-agent response. |
 | `backend-dotnet/tests/AiCs.Api.ContractTests/ConversationWebSocketHubTests.cs` | Verify hub fanout, bounded queues, and client cleanup. |
 | `backend-dotnet/tests/AiCs.Api.ContractTests/RedisRealtimeBusTests.cs` | Verify optional cross-hub Pub/Sub, no echo, and unavailable-Redis fallback. |
 | `backend-dotnet/README.md`, `README.md`, `porting/03-acceptance.md`, and `docs/superpowers/specs/2026-12-29-chat-http-core-design.md` | Update supported-scope and measured acceptance records; retain the approved differences. |
 
-## Task 1: Add event-backed realtime application commands
+## Task 1: Persist event-backed presence and agent-join effects
 
 **Files:**
-- Create: `backend-dotnet/src/AiCs.Application/Conversations/IConversationRealtimePublisher.cs`
-- Create: `backend-dotnet/src/AiCs.Application/Conversations/ConversationRealtimeEvent.cs`
 - Modify: `backend-dotnet/src/AiCs.Application/Conversations/ConversationCommandService.cs`
-- Modify: `backend-dotnet/tests/AiCs.Infrastructure.IntegrationTests/ConversationIntegrationTestHost.cs`
 - Modify: `backend-dotnet/tests/AiCs.Infrastructure.IntegrationTests/ConversationEventRepositoryTests.cs`
 
 **Interfaces:**
-- Produce `IConversationRealtimePublisher.PublishAsync(ConversationRealtimeEvent message, RealtimeAudience audience, CancellationToken cancellationToken)`.
-- Produce `ConversationRealtimeEvent(string Type, long ConversationId, object Data)` and `RealtimeAudience.Conversation` / `RealtimeAudience.AllAgents`.
-- Conversation commands publish only after `AppendAsync` has completed its projection barrier. Redis/hub implementations absorb and log transport failure; they must not turn a committed command into an HTTP error.
+- Produce `TouchVisitorAsync(long conversationId, CancellationToken cancellationToken)`.
+- Produce `CreateAgentJoinedMessageAsync(long conversationId, long agentId, string agentName, CancellationToken cancellationToken)`.
+- Keep `ConversationCommandService` construction unchanged in this task so the API remains resolvable until Task 2 registers the publisher and hub together.
 
-- [ ] **Step 1: Add a recording publisher and failing command integration tests**
+- [ ] **Step 1: Add failing presence and agent-join integration tests**
 
-Add a recording implementation in `ConversationIntegrationTestHost` with a thread-safe event queue. Add tests that create a visitor message, mark it read, request presence touch, and add an agent-join system message; assert the event stream and projection match and the expected realtime envelopes are captured. Assert an append failure captures no corresponding realtime event.
-
-```csharp
-Assert.Equal("new_message", Assert.Single(publisher.Events).Message.Type);
-Assert.Equal(message.Id, Assert.IsType<MessageView>(publisher.Events[0].Message.Data).Id);
-```
-
-Add a repeat agent-join test for the same `(conversation_id, agent_id, system_message content)` and assert only one system message event exists. Add a distinct-name case and assert it follows Go's exact-content de-duplication rule.
+Add PostgreSQL-backed command tests that touch visitor presence and create an agent-join system message; assert the event stream and projection match. Add a repeat agent-join test for the same `(conversation_id, agent_id, system_message content)` and assert only one system message event exists. Add a distinct-name case and assert it follows Go's exact-content de-duplication rule. Verify a failed append does not create a presence or join event.
 
 - [ ] **Step 2: Run the focused tests and confirm the missing behavior**
 
 Run: `dotnet test backend-dotnet\tests\AiCs.Infrastructure.IntegrationTests\AiCs.Infrastructure.IntegrationTests.csproj -c Release --filter FullyQualifiedName~ConversationEventRepositoryTests -v minimal`
 
-Expected: new tests fail because no realtime publisher contract or presence/join commands exist; existing conversation event tests remain green.
+Expected: new tests fail because the presence/join commands do not exist; existing conversation event tests remain green.
 
-- [ ] **Step 3: Add application realtime types and command behavior**
+- [ ] **Step 3: Add event-backed presence and join command behavior**
 
-Add the publisher contract and event/audience records. Inject the publisher into `ConversationCommandService`. After successful message append, query the projected `MessageView`, publish `new_message` to the conversation, and publish it to all agents only for human mode. After a non-empty read append, publish the exact `messages_read` payload (`message_ids`, `reader_is_agent`, `read_at`, `unread_count`, `conversation_id`); publish nothing when there are no unread messages.
+Add `TouchVisitorAsync` using the existing encrypted `ConversationMetadataUpdatedEvent` with only `LastSeenAt`, keeping closed conversations closed. Add `CreateAgentJoinedMessageAsync`; create a `system_message` with a sequence-allocated message ID, `sender_is_agent=true`, `chat_mode` copied from the conversation (default `human`), `is_read=true`, and `read_at`. Match Go's exact duplicate predicate and retry a stream-version conflict by reloading and checking for the duplicate before returning.
 
-Add `TouchVisitorAsync(long conversationId, CancellationToken cancellationToken)` using the existing encrypted `ConversationMetadataUpdatedEvent` with only `LastSeenAt`, keeping closed conversations closed. Add `CreateAgentJoinedMessageAsync(long conversationId, long agentId, string agentName, CancellationToken cancellationToken)`; create a `system_message` with a sequence-allocated message ID, `sender_is_agent=true`, `chat_mode` copied from the conversation (default `human`), `is_read=true`, and `read_at`. Match Go's exact duplicate predicate and retry a stream-version conflict by reloading and checking for the duplicate before returning.
-
-- [ ] **Step 4: Register the recording publisher in the integration host and pass focused tests**
+- [ ] **Step 4: Run focused presence and agent-join tests**
 
 Run: `dotnet test backend-dotnet\tests\AiCs.Infrastructure.IntegrationTests\AiCs.Infrastructure.IntegrationTests.csproj -c Release --filter FullyQualifiedName~ConversationEventRepositoryTests -v minimal`
 
-Expected: every focused test passes; inspect the event history to ensure only the message/read/presence/join behaviors under test append events.
+Expected: every focused test passes; inspect the event history to ensure only the presence/join behaviors under test append events.
 
 - [ ] **Step 5: Commit the application slice**
 
 ```powershell
-git add -- backend-dotnet\src\AiCs.Application\Conversations backend-dotnet\tests\AiCs.Infrastructure.IntegrationTests\ConversationIntegrationTestHost.cs backend-dotnet\tests\AiCs.Infrastructure.IntegrationTests\ConversationEventRepositoryTests.cs
-git commit -m "feat: publish event-backed conversation realtime events" -m "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
+git add -- backend-dotnet\src\AiCs.Application\Conversations\ConversationCommandService.cs backend-dotnet\tests\AiCs.Infrastructure.IntegrationTests\ConversationEventRepositoryTests.cs
+git commit -m "feat: persist event-backed realtime presence" -m "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
 ```
 
 ## Task 2: Build the local WebSocket hub and client protocol
 
 **Files:**
+- Create: `backend-dotnet/src/AiCs.Application/Conversations/IConversationRealtimePublisher.cs`
+- Create: `backend-dotnet/src/AiCs.Application/Conversations/ConversationRealtimeEvent.cs`
 - Create: `backend-dotnet/src/AiCs.Api/Realtime/ConversationWebSocketHub.cs`
 - Create: `backend-dotnet/src/AiCs.Api/Realtime/ConversationWebSocketClient.cs`
 - Create: `backend-dotnet/tests/AiCs.Api.ContractTests/ConversationWebSocketHubTests.cs`
+- Modify: `backend-dotnet/src/AiCs.Application/Conversations/ConversationCommandService.cs`
+- Modify: `backend-dotnet/tests/AiCs.Infrastructure.IntegrationTests/ConversationIntegrationTestHost.cs`
+- Modify: `backend-dotnet/tests/AiCs.Infrastructure.IntegrationTests/ConversationEventRepositoryTests.cs`
 - Modify: `backend-dotnet/src/AiCs.Api/Program.cs`
 - Modify: `backend-dotnet/src/AiCs.Api/AiCs.Api.csproj`
 
 **Interfaces:**
+- `IConversationRealtimePublisher.PublishAsync(ConversationRealtimeEvent message, RealtimeAudience audience, CancellationToken cancellationToken)`.
+- `ConversationRealtimeEvent(string Type, long ConversationId, object Data)` and `RealtimeAudience.Conversation` / `RealtimeAudience.AllAgents`.
 - `ConversationWebSocketHub : IConversationRealtimePublisher`, with `RegisterAsync`, `RemoveAsync`, `VisitorConnectionCount(long)`, and `GetOnlineAgentIds()`.
 - Each connected client is bound to `(conversationId, isVisitor, agentId)` determined before upgrade. The client never trusts an inbound conversation ID or sender fields.
 - A channel capacity of 256 messages per connection; maximum inbound payload is `512 * 1024` bytes; read/pong wait 60 seconds, ping interval 54 seconds, and write deadline 10 seconds.
 
-- [ ] **Step 1: Write hub and client protocol tests**
+- [ ] **Step 1: Write publisher and hub/client protocol tests**
+
+Add a recording publisher to `ConversationIntegrationTestHost`. Test that successful message appends publish `new_message` to the conversation and, only for human mode, all agents; successful non-empty reads publish the exact `messages_read` payload; empty reads and failed appends publish nothing.
 
 Add tests with a connected loopback `WebSocket` pair. Verify conversation-only broadcast, all-agent broadcast across conversations, deduplicated online agent IDs, visitor connection counts, sender identity derived from the bound client, and queue-overflow removal without blocking other clients.
 
 Verify `typing_draft` trims text, blank text becomes `typing_stop`, non-empty text is capped at 300 UTF-8 bytes, optional `seq` is forwarded, and malformed/unknown events cause no broadcast.
 
-- [ ] **Step 2: Run tests to confirm the hub is absent**
+- [ ] **Step 2: Run publisher and hub tests to confirm the contracts are absent**
 
-Run: `dotnet test backend-dotnet\tests\AiCs.Api.ContractTests\AiCs.Api.ContractTests.csproj -c Release --filter FullyQualifiedName~ConversationWebSocketHubTests -v minimal`
+Run:
 
-Expected: compile/test failure because the realtime types and hub do not exist.
+```powershell
+dotnet test backend-dotnet\tests\AiCs.Api.ContractTests\AiCs.Api.ContractTests.csproj -c Release --filter FullyQualifiedName~ConversationWebSocketHubTests -v minimal
+dotnet test backend-dotnet\tests\AiCs.Infrastructure.IntegrationTests\AiCs.Infrastructure.IntegrationTests.csproj -c Release --filter FullyQualifiedName~ConversationEventRepositoryTests -v minimal
+```
 
-- [ ] **Step 3: Implement hub membership and bounded fanout**
+Expected: compile/test failures because the publisher contract and hub do not exist; no production API changes are retained from the failing tests.
+
+- [ ] **Step 3: Implement application publication and hub membership**
+
+Add the publisher contract and event/audience records. Inject the publisher into `ConversationCommandService`. After successful message append, query the projected `MessageView`, publish `new_message` to the conversation, and publish it to all agents only for human mode. After a non-empty read append, publish the exact `messages_read` payload (`message_ids`, `reader_is_agent`, `read_at`, `unread_count`, `conversation_id`); publish nothing when there are no unread messages. Require publishers to absorb/log transport failures so a committed command still succeeds.
 
 Use a lock-protected connection set keyed by conversation ID. Snapshot target connections under the lock, enqueue outside it, and remove/close clients whose bounded queue is full. `AllAgents` includes every non-visitor socket, including multiple tabs, matching Go.
 
@@ -133,15 +137,23 @@ Use a lock-protected connection set keyed by conversation ID. Snapshot target co
 
 Handle fragmented text frames up to the configured maximum, ignore malformed JSON and unsupported inbound types, and use ASP.NET Core control frames for ping/pong. Serialize the outer fields as `type`, `conversation_id`, and `data`; do not add the internal audience/source fields to client frames. Ensure cancellation and either loop's failure closes the socket and unregisters exactly once.
 
-- [ ] **Step 5: Run focused hub tests and commit**
+- [ ] **Step 5: Register the hub and recording publisher, run focused suites, and commit**
 
-Run: `dotnet test backend-dotnet\tests\AiCs.Api.ContractTests\AiCs.Api.ContractTests.csproj -c Release --filter FullyQualifiedName~ConversationWebSocketHubTests -v minimal`
+Register `ConversationWebSocketHub` as a singleton and expose it as `IConversationRealtimePublisher` in `Program.cs`; keep WebSocket routes unmapped until Task 3.
 
-Expected: all hub/protocol tests pass, including two independent agents receiving a global frame and a visitor not receiving it unless it belongs to that visitor's conversation.
+Run:
 
 ```powershell
-git add -- backend-dotnet\src\AiCs.Api\Realtime backend-dotnet\src\AiCs.Api\Program.cs backend-dotnet\src\AiCs.Api\AiCs.Api.csproj backend-dotnet\tests\AiCs.Api.ContractTests\ConversationWebSocketHubTests.cs
-git commit -m "feat: add bounded raw WebSocket hub" -m "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
+dotnet test backend-dotnet\tests\AiCs.Api.ContractTests\AiCs.Api.ContractTests.csproj -c Release --filter FullyQualifiedName~ConversationWebSocketHubTests -v minimal
+dotnet test backend-dotnet\tests\AiCs.Infrastructure.IntegrationTests\AiCs.Infrastructure.IntegrationTests.csproj -c Release --filter FullyQualifiedName~ConversationEventRepositoryTests -v minimal
+dotnet test backend-dotnet\tests\AiCs.Api.ContractTests\AiCs.Api.ContractTests.csproj -c Release
+```
+
+Expected: all focused tests pass; existing API contract tests also resolve `ConversationCommandService` with the production hub registration. Confirm two independent agents receive a global frame and a visitor does not unless it belongs to that visitor's conversation.
+
+```powershell
+git add -- backend-dotnet\src\AiCs.Application\Conversations backend-dotnet\src\AiCs.Api\Realtime backend-dotnet\src\AiCs.Api\Program.cs backend-dotnet\src\AiCs.Api\AiCs.Api.csproj backend-dotnet\tests\AiCs.Infrastructure.IntegrationTests\ConversationIntegrationTestHost.cs backend-dotnet\tests\AiCs.Infrastructure.IntegrationTests\ConversationEventRepositoryTests.cs backend-dotnet\tests\AiCs.Api.ContractTests\ConversationWebSocketHubTests.cs
+git commit -m "feat: add realtime publisher and bounded WebSocket hub" -m "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
 ```
 
 ## Task 3: Add handshake authentication, presence and online-agent routes
