@@ -1,6 +1,6 @@
 # AI/MEAI Text Chat Design
 
-**Status:** Design for user review  
+**Status:** Approved
 **Date:** 2026-12-31
 
 ## Goal
@@ -11,7 +11,7 @@ Port the first text-only AI chat slice from the fixed Go backend to the .NET 10 
 
 - Go behavior reference: `geffzhang/AI-CS` commit `19b298db1d7e47f5532ddcea6051c2e9e3f2988d`; its `backend` tree is `24b57d5c8208051321f30f5e186e53d25033b022`.
 - Compendium design/API reference: `E:\GitHub\Compendium` commit `c638eb2f2872335f4effcad4d7baabe2d81a1996`.
-- Target: .NET 10, ASP.NET Core, PostgreSQL event store, and the existing `Microsoft.Extensions.AI` 11.1.0 dependency.
+- Target: .NET 10, ASP.NET Core, PostgreSQL event store, and the centrally pinned `Microsoft.Extensions.AI` 11.1.0 package; add the project references required by the OpenAI-compatible adapter.
 - Keep the Go reference fixed; do not follow later upstream changes as part of this slice.
 - The event store remains the only business write source. PostgreSQL tables for AI configurations, prompt settings, and generation jobs are projections or operational state.
 - Preserve existing root and `/api` route aliases where supported by the current .NET host.
@@ -54,7 +54,7 @@ Preserve the Go route and DTO contract for AI configuration CRUD:
 
 The request fields are `provider`, `api_url`, `api_key`, `model`, `model_type`, `is_active`, `is_public`, and `description`. An omitted `model_type` defaults to `text`. Responses preserve the Go result fields and never contain `api_key` or decrypted credentials. API-key updates reject an explicitly empty key.
 
-`GET /conversations/ai-models?model_type=text` returns the Go-shaped `{ "models": [...] }` response. Only configurations that are both active and public and whose model type matches the requested type are listed. Selecting AI mode requires a valid, active, public configuration; switching to human mode clears the selected model. The durable job captures the selected configuration ID when the source visitor message is projected.
+`GET /conversations/ai-models?model_type=text` returns the Go-shaped `{ "models": [...] }` response. Only configurations that are both active and public and whose model type matches the requested type are listed. Selecting AI mode requires a valid, active, public text configuration; switching to human mode clears the selected model. The durable job captures the selected configuration ID when the source visitor message is projected.
 
 ### Prompt settings
 
@@ -115,7 +115,8 @@ Use the next available `C` entries in `porting/differences.jsonl` when implement
 |---|---|
 | Go history may include the current visitor message and then pass it again as the current input. | Preserve the ten-persisted-message window, exclude the source message from history, and pass the current input once. |
 | Go exposes six prompt keys, including RAG and web-search prompts. | This slice exposes and updates only `no_kb_prompt` and `ai_fail_reply`; other prompt features remain deferred. |
-| Go can execute a requested web search. | Return HTTP 501 before persistence when `need_web_search=true`; web search is outside this text-only slice. |
+| Go permits active/public image configurations in AI conversations and routes replies through image generation. | Reject non-text configurations in this text-only slice (C06). |
+| Go can execute a requested web search when the search source is enabled. | Return HTTP 501 before persistence when `need_web_search=true`; web search is outside this text-only slice (C07). |
 | Go launches AI work in a goroutine that can be lost on process exit. | Use a durable worker. Model calls are at-least-once across a crash window, while persisted replies are idempotent by source message ID. |
 | Go broadcasts the visitor message synchronously before starting the AI goroutine. | Preserve event/message persistence order but accept a possible race in the two WebSocket notifications; do not add a separate realtime outbox in this slice. |
 | A delayed .NET job captures the model configuration ID at source-message projection time. | Keep the selected model stable for the queued message rather than allowing a later conversation model switch to redirect an already queued request. |

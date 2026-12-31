@@ -95,7 +95,7 @@ public sealed class ConversationControllerContractTests(PostgreSqlApiFixture fix
         var models = await JsonAsync(await client.GetAsync(prefix + "/conversations/ai-models"));
         Assert.True(models.GetProperty("models").ValueKind == System.Text.Json.JsonValueKind.Array);
         await Error(await client.PostAsJsonAsync(prefix + "/conversation/init", new { visitor_id = 7, chat_mode = "ai" }),
-            HttpStatusCode.NotImplemented, "AI 模式暂未实现");
+            HttpStatusCode.InternalServerError, "AI 模式需要选择模型配置");
         await JsonAsync(await client.PostAsJsonAsync(prefix + "/conversation/init", new { visitor_id = 7, chat_mode = "other" }),
             HttpStatusCode.BadRequest);
         await Error(await client.GetAsync(prefix + "/conversations/0"), HttpStatusCode.BadRequest, "会话ID不合法");

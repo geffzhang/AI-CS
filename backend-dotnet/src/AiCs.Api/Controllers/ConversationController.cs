@@ -25,12 +25,20 @@ public sealed class ConversationController(ConversationCommandService commands, 
 
         var metadata = VisitorMetadataResolver.Resolve(Request, input.Website, input.Referrer,
             input.Browser, input.Os, input.Language);
-        var result = await commands.InitializeAsync(new(input.VisitorId, input.ChatMode), metadata, cancellationToken);
+        var result = await commands.InitializeAsync(
+            new(input.VisitorId, input.ChatMode, input.AiConfigId),
+            metadata,
+            cancellationToken);
         if (result.IsSuccess) return Ok(result.Value);
         return result.Error.Code switch
         {
-            "conversation.ai.unsupported" => ApiControllerSupport.Error(this, 501, result.Error.Message),
             "conversation.mode.invalid" => ApiControllerSupport.Error(this, 400, result.Error.Message),
+            "conversation.ai.configuration_required"
+                or "conversation.ai.configuration_not_found"
+                or "conversation.ai.configuration_private"
+                or "conversation.ai.configuration_inactive"
+                or "conversation.ai.configuration_type_unsupported"
+                => ApiControllerSupport.Error(this, 500, result.Error.Message),
             _ => ApiControllerSupport.Error(this, 500, "初始化会话失败")
         };
     }
@@ -161,7 +169,8 @@ public sealed class ConversationController(ConversationCommandService commands, 
 
     private sealed record InitBody([property: JsonNumberHandling(JsonNumberHandling.Strict)] long VisitorId = 0,
         string? Website = null, string? Referrer = null, string? Browser = null, string? Os = null,
-        string? Language = null, string? ChatMode = null, ulong? AiConfigId = null);
+        string? Language = null, string? ChatMode = null,
+        [property: JsonNumberHandling(JsonNumberHandling.Strict)] long? AiConfigId = null);
     private sealed record ContactBody(string? Email = null, string? Phone = null, string? Notes = null);
     private sealed record LastMessageResponse(long Id, string Content, bool SenderIsAgent,
         string MessageType, bool IsRead, string ReadAt, string CreatedAt);

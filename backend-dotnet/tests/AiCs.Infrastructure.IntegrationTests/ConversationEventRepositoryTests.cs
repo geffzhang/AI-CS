@@ -1,3 +1,4 @@
+using AiCs.Application.AiConfigurations;
 using AiCs.Application.Conversations;
 using AiCs.Domain.Conversations;
 using AiCs.Domain.Conversations.Events;
@@ -200,7 +201,8 @@ public sealed class ConversationEventRepositoryTests(PostgreSqlFixture fixture)
             repository,
             services.GetRequiredService<IConversationQueries>(),
             services.GetRequiredService<IVisitorConversationLock>(),
-            services.GetRequiredService<IConversationRealtimePublisher>());
+            services.GetRequiredService<IConversationRealtimePublisher>(),
+            services.GetRequiredService<IAiConfigurationQueries>());
 
         var touched = await touchCommands.TouchVisitorAsync(conversationId, CancellationToken.None);
 
@@ -290,9 +292,11 @@ public sealed class ConversationEventRepositoryTests(PostgreSqlFixture fixture)
         var visitorLock = services.GetRequiredService<IVisitorConversationLock>();
         var publisher = services.GetRequiredService<IConversationRealtimePublisher>();
         var first = new ConversationCommandService(
-            TimeProvider.System, ids, racingRepository, queries, visitorLock, publisher);
+            TimeProvider.System, ids, racingRepository, queries, visitorLock, publisher,
+            services.GetRequiredService<IAiConfigurationQueries>());
         var second = new ConversationCommandService(
-            TimeProvider.System, ids, racingRepository, queries, visitorLock, publisher);
+            TimeProvider.System, ids, racingRepository, queries, visitorLock, publisher,
+            services.GetRequiredService<IAiConfigurationQueries>());
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
 
         var results = await Task.WhenAll(

@@ -7,7 +7,8 @@ public sealed record ConversationState(
     long? AgentId,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
-    long AggregateVersion);
+    long AggregateVersion,
+    long? AiConfigId = null);
 
 public enum ConversationContactField
 {

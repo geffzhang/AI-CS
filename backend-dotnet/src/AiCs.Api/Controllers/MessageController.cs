@@ -18,7 +18,7 @@ public sealed class MessageController(ConversationCommandService commands, IConv
         var body = await ApiControllerSupport.ReadJsonAsync(Request, cancellationToken, static () => new MessageBody());
         if (body.Value is not { ConversationId: > 0 } input) return InvalidBody();
         var request = new CreateMessageRequest(input.ConversationId, input.Content ?? "", input.SenderIsAgent,
-            input.FileUrl, input.FileType, input.FileName, input.FileSize, input.MimeType);
+            input.FileUrl, input.FileType, input.FileName, input.FileSize, input.MimeType, input.NeedWebSearch);
         ConversationActor actor;
         if (User.Identity?.IsAuthenticated == true)
         {
@@ -41,6 +41,7 @@ public sealed class MessageController(ConversationCommandService commands, IConv
             "conversation.not_found" when input.SenderIsAgent => ApiControllerSupport.Error(this, 403, "无权限访问该会话"),
             "conversation.not_found" => ApiControllerSupport.Error(this, 400, "会话不存在"),
             "conversation.closed" => ApiControllerSupport.Error(this, 400, "会话已关闭"),
+            "message.web_search.unsupported" => ApiControllerSupport.Error(this, 501, result.Error.Message),
             "message.empty" => ApiControllerSupport.Error(this, 400, result.Error.Message),
             _ => ApiControllerSupport.Error(this, 500, "创建消息失败")
         };
@@ -88,7 +89,7 @@ public sealed class MessageController(ConversationCommandService commands, IConv
     [JsonNumberHandling(JsonNumberHandling.Strict)]
     private sealed record MessageBody(long ConversationId = 0, string? Content = null, bool SenderIsAgent = false,
         ulong? SenderId = null, string? FileUrl = null, string? FileType = null, string? FileName = null,
-        long? FileSize = null, string? MimeType = null);
+        long? FileSize = null, string? MimeType = null, bool NeedWebSearch = false);
 
     [JsonNumberHandling(JsonNumberHandling.Strict)]
     private sealed record ReadBody(long ConversationId = 0, bool ReaderIsAgent = false);

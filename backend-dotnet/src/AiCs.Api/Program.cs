@@ -44,7 +44,8 @@ builder.Services.AddAiCsInfrastructure(
     typeof(ConversationContactUpdatedEvent),
     typeof(ConversationClosedEvent),
     typeof(ConversationMessageCreatedEvent),
-    typeof(ConversationMessagesReadEvent));
+    typeof(ConversationMessagesReadEvent),
+    typeof(ConversationModeChangedEvent));
 var realtimeRedisOptions = RealtimeRedisOptions.FromConfiguration(builder.Configuration);
 builder.Services.AddSingleton(realtimeRedisOptions);
 builder.Services.AddSingleton<ConversationWebSocketHub>();

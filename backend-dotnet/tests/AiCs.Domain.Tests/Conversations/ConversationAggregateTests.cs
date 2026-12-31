@@ -66,6 +66,21 @@ public sealed class ConversationAggregateTests
     }
 
     [Fact]
+    public void AiModeRequiresASelectedConfiguration()
+    {
+        var result = ConversationAggregate.Create(
+            42,
+            chatMode: "ai",
+            Now,
+            CreatedEventId,
+            Payload,
+            InitialMessages);
+
+        Assert.True(result.IsFailure);
+        Assert.Equal("conversation.create.ai_config_required", result.Error.Code);
+    }
+
+    [Fact]
     public void ContactUpdateIgnoresAbsentFieldsAndAcceptsPresentEmptyValue()
     {
         var conversation = CreateConversation();

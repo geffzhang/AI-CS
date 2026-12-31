@@ -63,11 +63,13 @@ public sealed class ConversationCreatedEvent : ConversationDomainEvent
         long aggregateVersion,
         DateTimeOffset occurredOn,
         string chatMode,
-        ProtectedPayload protectedPayload)
+        ProtectedPayload protectedPayload,
+        long? aiConfigId = null)
         : base(eventId, conversationId, aggregateVersion, occurredOn)
     {
         ChatMode = chatMode;
         ProtectedPayload = protectedPayload;
+        AiConfigId = aiConfigId;
     }
 
     [JsonConstructor]
@@ -80,16 +82,20 @@ public sealed class ConversationCreatedEvent : ConversationDomainEvent
         int eventVersion,
         long conversationId,
         string chatMode,
-        ProtectedPayload protectedPayload)
+        ProtectedPayload protectedPayload,
+        long? aiConfigId = null)
         : base(eventId, aggregateId, aggregateType, occurredOn, aggregateVersion, eventVersion, conversationId)
     {
         ChatMode = chatMode;
         ProtectedPayload = protectedPayload;
+        AiConfigId = aiConfigId;
     }
 
     public string ChatMode { get; }
 
     public ProtectedPayload ProtectedPayload { get; }
+
+    public long? AiConfigId { get; }
 }
 
 public sealed class ConversationMetadataUpdatedEvent : ConversationDomainEvent
@@ -280,4 +286,43 @@ public sealed class ConversationMessagesReadEvent : ConversationDomainEvent
     public IReadOnlyList<long> MessageIds { get; }
 
     public bool ReaderIsAgent { get; }
+}
+
+public sealed class ConversationModeChangedEvent : ConversationDomainEvent
+{
+    public const string EventName = "conversation.mode_changed";
+
+    public ConversationModeChangedEvent(
+        Guid eventId,
+        long conversationId,
+        long aggregateVersion,
+        DateTimeOffset occurredOn,
+        string chatMode,
+        long? aiConfigId)
+        : base(eventId, conversationId, aggregateVersion, occurredOn)
+    {
+        ChatMode = chatMode;
+        AiConfigId = aiConfigId;
+    }
+
+    [JsonConstructor]
+    public ConversationModeChangedEvent(
+        Guid eventId,
+        string aggregateId,
+        string aggregateType,
+        DateTimeOffset occurredOn,
+        long aggregateVersion,
+        int eventVersion,
+        long conversationId,
+        string chatMode,
+        long? aiConfigId)
+        : base(eventId, aggregateId, aggregateType, occurredOn, aggregateVersion, eventVersion, conversationId)
+    {
+        ChatMode = chatMode;
+        AiConfigId = aiConfigId;
+    }
+
+    public string ChatMode { get; }
+
+    public long? AiConfigId { get; }
 }

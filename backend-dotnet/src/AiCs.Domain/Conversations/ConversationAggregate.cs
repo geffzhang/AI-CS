@@ -17,7 +17,11 @@ public sealed class ConversationAggregate
 
     private readonly List<DomainEventBase> _pendingEvents = [];
 
-    private ConversationAggregate(long conversationId, string chatMode, DateTimeOffset createdAt)
+    private ConversationAggregate(
+        long conversationId,
+        string chatMode,
+        DateTimeOffset createdAt,
+        long? aiConfigId)
     {
         State = new ConversationState(
             conversationId,
@@ -26,7 +30,8 @@ public sealed class ConversationAggregate
             null,
             createdAt,
             createdAt,
-            0);
+            0,
+            aiConfigId);
     }
 
     public static string StreamId(long id) => $"conversation:{id}";
@@ -45,7 +50,8 @@ public sealed class ConversationAggregate
         DateTimeOffset occurredOn,
         Guid eventId,
         ProtectedPayload protectedPayload,
-        IReadOnlyList<ConversationInitialMessage>? initialMessages = null)
+        IReadOnlyList<ConversationInitialMessage>? initialMessages = null,
+        long? aiConfigId = null)
     {
         if (id <= 0)
         {
@@ -76,6 +82,15 @@ public sealed class ConversationAggregate
                 "Chat mode must be human or ai."));
         }
 
+        if (!IsValidAiSelection(resolvedChatMode, aiConfigId))
+        {
+            return Result.Failure<ConversationAggregate>(Error.Validation(
+                resolvedChatMode == AiChatMode
+                    ? "conversation.create.ai_config_required"
+                    : "conversation.create.ai_config_invalid",
+                "AI conversations require a positive configuration ID; human conversations cannot select one."));
+        }
+
         if (initialMessages is not null
             && initialMessages.Any(message =>
                 message is null
@@ -88,14 +103,15 @@ public sealed class ConversationAggregate
                 "Initial messages require a message type and protected payload."));
         }
 
-        var conversation = new ConversationAggregate(id, resolvedChatMode, occurredOn);
+        var conversation = new ConversationAggregate(id, resolvedChatMode, occurredOn, aiConfigId);
         conversation.AddEvent(new ConversationCreatedEvent(
             eventId,
             id,
             1,
             occurredOn,
             resolvedChatMode,
-            protectedPayload));
+            protectedPayload,
+            aiConfigId));
 
         if (initialMessages is not null)
         {
@@ -131,7 +147,7 @@ public sealed class ConversationAggregate
             return InvalidHistory<ConversationAggregate>();
         }
 
-        var conversation = new ConversationAggregate(id, created.ChatMode, created.OccurredOn);
+        var conversation = new ConversationAggregate(id, created.ChatMode, created.OccurredOn, created.AiConfigId);
         foreach (var domainEvent in history)
         {
             var applyResult = conversation.Apply(domainEvent);
@@ -240,6 +256,41 @@ public sealed class ConversationAggregate
         }
 
         AddEvent(new ConversationClosedEvent(Id, checked(AggregateVersion + 1), occurredOn));
+        return LastEventResult();
+    }
+
+    public Result<IReadOnlyList<DomainEventBase>> ChangeChatMode(
+        string chatMode,
+        long? aiConfigId,
+        Guid eventId,
+        DateTimeOffset occurredOn)
+    {
+        if (!IsValidChatMode(chatMode) || !IsValidAiSelection(chatMode, aiConfigId))
+        {
+            return Result.Failure<IReadOnlyList<DomainEventBase>>(Error.Validation(
+                "conversation.selection.invalid",
+                "The selected chat mode and AI configuration are inconsistent."));
+        }
+
+        if (chatMode == State.ChatMode && aiConfigId == State.AiConfigId)
+        {
+            return Result.Success<IReadOnlyList<DomainEventBase>>([]);
+        }
+
+        if (eventId == Guid.Empty)
+        {
+            return Result.Failure<IReadOnlyList<DomainEventBase>>(Error.Validation(
+                "conversation.selection.event_id_invalid",
+                "A non-empty selection event ID is required."));
+        }
+
+        AddEvent(new ConversationModeChangedEvent(
+            eventId,
+            Id,
+            checked(AggregateVersion + 1),
+            occurredOn,
+            chatMode,
+            aiConfigId));
         return LastEventResult();
     }
 
@@ -359,14 +410,28 @@ public sealed class ConversationAggregate
         {
             case ConversationCreatedEvent created
                 when IsValidChatMode(created.ChatMode)
+                    && IsValidAiSelection(created.ChatMode, created.AiConfigId)
                     && created.ProtectedPayload is not null
                     && AggregateVersion == 0:
                 State = State with
                 {
                     ChatMode = created.ChatMode,
+                    AiConfigId = created.AiConfigId,
                     CreatedAt = created.OccurredOn,
                     UpdatedAt = created.OccurredOn,
                     AggregateVersion = created.AggregateVersion
+                };
+                return Result.Success();
+
+            case ConversationModeChangedEvent modeChanged
+                when IsValidChatMode(modeChanged.ChatMode)
+                    && IsValidAiSelection(modeChanged.ChatMode, modeChanged.AiConfigId):
+                State = State with
+                {
+                    ChatMode = modeChanged.ChatMode,
+                    AiConfigId = modeChanged.AiConfigId,
+                    UpdatedAt = modeChanged.OccurredOn,
+                    AggregateVersion = modeChanged.AggregateVersion
                 };
                 return Result.Success();
 
@@ -428,6 +493,9 @@ public sealed class ConversationAggregate
         Result.Success<IReadOnlyList<DomainEventBase>>([_pendingEvents[^1]]);
 
     private static bool IsValidChatMode(string chatMode) => chatMode is HumanChatMode or AiChatMode;
+
+    private static bool IsValidAiSelection(string chatMode, long? aiConfigId) =>
+        chatMode == AiChatMode ? aiConfigId is > 0 : aiConfigId is null;
 
     private static bool IsValidMessageType(string messageType) =>
         messageType is SystemMessageType or UserMessageType;

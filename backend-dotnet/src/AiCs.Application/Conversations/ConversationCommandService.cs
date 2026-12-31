@@ -1,6 +1,7 @@
 using AiCs.Domain.Conversations;
 using AiCs.Domain.Conversations.Events;
 using AiCs.Domain.Users.Events;
+using AiCs.Application.AiConfigurations;
 using Compendium.Core.Results;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -13,7 +14,8 @@ public sealed class ConversationCommandService(
     IConversationEventRepository repository,
     IConversationQueries queries,
     IVisitorConversationLock visitorLock,
-    IConversationRealtimePublisher realtimePublisher)
+    IConversationRealtimePublisher realtimePublisher,
+    IAiConfigurationQueries aiConfigurations)
 {
     private static Error Forbidden => Error.Failure("conversation.forbidden", "无权限访问该会话");
 
@@ -35,7 +37,22 @@ public sealed class ConversationCommandService(
 
         if (open.Value is { } existing)
         {
-            return await ResumeAsync(existing, metadata, cancellationToken);
+            return await ResumeAsync(existing, metadata, request, cancellationToken);
+        }
+
+        var chatMode = string.IsNullOrEmpty(request.ChatMode)
+            ? ConversationAggregate.HumanChatMode
+            : request.ChatMode;
+        long? aiConfigId = null;
+        if (chatMode == ConversationAggregate.AiChatMode)
+        {
+            var configuration = await ValidateAiConfigurationAsync(request.AiConfigId, cancellationToken);
+            if (configuration.IsFailure)
+            {
+                return Result.Failure<InitializedConversation>(configuration.Error);
+            }
+
+            aiConfigId = configuration.Value;
         }
 
         var next = await ids.NextConversationIdAsync(cancellationToken);
@@ -61,7 +78,7 @@ public sealed class ConversationCommandService(
         var created = Guid.NewGuid();
         var payload = await ProtectAsync(id, created, 1, ConversationCreatedEvent.EventName,
             new ConversationCreatedPayload(request.VisitorId, token, metadata.Website, metadata.Referrer,
-                metadata.Browser, metadata.Os, metadata.Language, metadata.IpAddress, metadata.Location, null),
+                metadata.Browser, metadata.Os, metadata.Language, metadata.IpAddress, metadata.Location, aiConfigId),
             cancellationToken);
         if (payload.IsFailure)
         {
@@ -82,7 +99,14 @@ public sealed class ConversationCommandService(
             messages.Add(new(eid, ConversationAggregate.SystemMessageType, protectedMessage.Value));
         }
 
-        var aggregate = ConversationAggregate.Create(id, request.ChatMode, clock.GetUtcNow(), created, payload.Value, messages);
+        var aggregate = ConversationAggregate.Create(
+            id,
+            chatMode,
+            clock.GetUtcNow(),
+            created,
+            payload.Value,
+            messages,
+            aiConfigId);
         if (aggregate.IsFailure)
         {
             return Result.Failure<InitializedConversation>(aggregate.Error);
@@ -100,7 +124,10 @@ public sealed class ConversationCommandService(
     }
 
     private async Task<Result<InitializedConversation>> ResumeAsync(
-        ConversationDetail current, VisitorMetadata metadata, CancellationToken cancellationToken)
+        ConversationDetail current,
+        VisitorMetadata metadata,
+        InitializeConversationRequest request,
+        CancellationToken cancellationToken)
     {
         var loaded = await repository.LoadAsync(current.Id, cancellationToken);
         if (loaded.IsFailure)
@@ -112,6 +139,31 @@ public sealed class ConversationCommandService(
         if (aggregate.State.Status != ConversationAggregate.OpenStatus)
         {
             return Result.Failure<InitializedConversation>(Error.Failure("conversation.closed", "会话已关闭"));
+        }
+
+        var requestedChatMode = string.IsNullOrEmpty(request.ChatMode)
+            ? aggregate.State.ChatMode
+            : request.ChatMode;
+        var requestedAiConfigId = aggregate.State.AiConfigId;
+        if (requestedChatMode == ConversationAggregate.AiChatMode)
+        {
+            var selectionChanged = aggregate.State.ChatMode != ConversationAggregate.AiChatMode
+                || request.AiConfigId is > 0 && request.AiConfigId != aggregate.State.AiConfigId;
+            if (selectionChanged)
+            {
+                var configuration = await ValidateAiConfigurationAsync(request.AiConfigId, cancellationToken);
+                if (configuration.IsFailure)
+                {
+                    return Result.Failure<InitializedConversation>(configuration.Error);
+                }
+
+                requestedAiConfigId = configuration.Value;
+            }
+        }
+        else if (requestedChatMode == ConversationAggregate.HumanChatMode
+            && aggregate.State.ChatMode != ConversationAggregate.HumanChatMode)
+        {
+            requestedAiConfigId = null;
         }
 
         var token = await repository.ReadVisitorAccessTokenAsync(current.Id, cancellationToken);
@@ -155,10 +207,72 @@ public sealed class ConversationCommandService(
             return Result.Failure<InitializedConversation>(change.Error);
         }
 
+        if (aggregate.State.ChatMode != requestedChatMode
+            || aggregate.State.AiConfigId != requestedAiConfigId)
+        {
+            var selection = aggregate.ChangeChatMode(
+                requestedChatMode,
+                requestedAiConfigId,
+                Guid.NewGuid(),
+                clock.GetUtcNow());
+            if (selection.IsFailure)
+            {
+                return Result.Failure<InitializedConversation>(selection.Error);
+            }
+        }
+
         var append = await repository.AppendAsync(aggregate, version, cancellationToken);
         return append.IsFailure
             ? Result.Failure<InitializedConversation>(append.Error)
             : Result.Success(new InitializedConversation(current.Id, aggregate.State.Status, token.Value));
+    }
+
+    private async Task<Result<long>> ValidateAiConfigurationAsync(
+        long? aiConfigId,
+        CancellationToken cancellationToken)
+    {
+        if (aiConfigId is not > 0)
+        {
+            return Result.Failure<long>(Error.Failure(
+                "conversation.ai.configuration_required",
+                "AI 模式需要选择模型配置"));
+        }
+
+        var result = await aiConfigurations.FindByIdAsync(aiConfigId.Value, cancellationToken);
+        if (result.IsFailure)
+        {
+            return Result.Failure<long>(result.Error);
+        }
+
+        if (result.Value is not { } configuration)
+        {
+            return Result.Failure<long>(Error.Failure(
+                "conversation.ai.configuration_not_found",
+                "模型配置不存在"));
+        }
+
+        if (!configuration.IsPublic)
+        {
+            return Result.Failure<long>(Error.Failure(
+                "conversation.ai.configuration_private",
+                "该模型未开放给访客使用"));
+        }
+
+        if (!configuration.IsActive)
+        {
+            return Result.Failure<long>(Error.Failure(
+                "conversation.ai.configuration_inactive",
+                "该模型配置已禁用"));
+        }
+
+        if (!string.Equals(configuration.ModelType, "text", StringComparison.Ordinal))
+        {
+            return Result.Failure<long>(Error.Failure(
+                "conversation.ai.configuration_type_unsupported",
+                "该模型配置不支持文本对话"));
+        }
+
+        return Result.Success(aiConfigId.Value);
     }
 
     public async Task<Result<ConversationDetail>> UpdateContactAsync(long id, string? email, string? phone,
@@ -394,6 +508,18 @@ public sealed class ConversationCommandService(
         if (loaded.IsFailure)
         {
             return Result.Failure<MessageView>(loaded.Error);
+        }
+
+        if (request.NeedWebSearch)
+        {
+            if (request.SenderIsAgent && loaded.Value.State.Status == ConversationAggregate.ClosedStatus)
+            {
+                return Result.Failure<MessageView>(Error.Failure("conversation.closed", "会话已关闭"));
+            }
+
+            return Result.Failure<MessageView>(Error.Failure(
+                "message.web_search.unsupported",
+                "联网搜索暂未实现"));
         }
 
         var mid = await ids.NextMessageIdAsync(cancellationToken);

@@ -71,6 +71,11 @@ public sealed class ConversationProjectionApplier(
             case ConversationCreatedEvent created:
                 var initial = await DecodeAsync<ConversationCreatedPayload>(e, ConversationCreatedEvent.EventName,
                     created.ProtectedPayload, cancellationToken);
+                if (initial.AiConfigId != created.AiConfigId)
+                {
+                    throw new InvalidOperationException("Conversation AI configuration selection is inconsistent.");
+                }
+
                 command.CommandText = """
                     INSERT INTO conversations(id,visitor_id,created_at,updated_at,last_seen_at,chat_mode,token_hash,
                         website,referrer,browser,os,language,ip_address,location,ai_config_id,aggregate_version)
@@ -102,6 +107,14 @@ public sealed class ConversationProjectionApplier(
                 p.AddWithValue("fields", metadata.UpdatedFields.ToArray());
                 AddMetadata(p, info.Website, info.Referrer, info.Browser, info.OperatingSystem,
                     info.Language, info.IpAddress, info.Location);
+                break;
+            case ConversationModeChangedEvent modeChanged:
+                command.CommandText = """
+                    UPDATE conversations SET chat_mode=@mode,ai_config_id=@config,
+                        updated_at=@time,aggregate_version=@version WHERE id=@id
+                    """;
+                p.AddWithValue("mode", modeChanged.ChatMode);
+                p.AddWithValue("config", (object?)modeChanged.AiConfigId ?? DBNull.Value);
                 break;
             case ConversationContactUpdatedEvent contact:
                 var details = await DecodeAsync<ConversationContactUpdatedPayload>(e, ConversationContactUpdatedEvent.EventName,

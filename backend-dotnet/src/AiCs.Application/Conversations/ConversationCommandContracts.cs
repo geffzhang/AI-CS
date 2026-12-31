@@ -2,7 +2,7 @@ using Compendium.Core.Results;
 
 namespace AiCs.Application.Conversations;
 
-public sealed record InitializeConversationRequest(long VisitorId, string? ChatMode = null)
+public sealed record InitializeConversationRequest(long VisitorId, string? ChatMode = null, long? AiConfigId = null)
 {
     public Result Validate()
     {
@@ -13,8 +13,7 @@ public sealed record InitializeConversationRequest(long VisitorId, string? ChatM
 
         return ChatMode switch
         {
-            null or "" or "human" => Result.Success(),
-            "ai" => Result.Failure(Error.Failure("conversation.ai.unsupported", "AI 模式暂未实现")),
+            null or "" or "human" or "ai" => Result.Success(),
             _ => Result.Failure(Error.Validation("conversation.mode.invalid", "无效的对话模式"))
         };
     }
@@ -67,4 +66,4 @@ public sealed record InitializedConversation(long ConversationId, string Status,
 
 public sealed record CreateMessageRequest(long ConversationId, string Content, bool SenderIsAgent,
     string? FileUrl = null, string? FileType = null, string? FileName = null, long? FileSize = null,
-    string? MimeType = null);
+    string? MimeType = null, bool NeedWebSearch = false);

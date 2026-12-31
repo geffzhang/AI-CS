@@ -38,8 +38,14 @@ public sealed class ConversationProjectionTests(PostgreSqlFixture fixture)
         var eid = Guid.NewGuid();
         var payload = await repo.ProtectPayloadAsync(id, eid, 1, ConversationCreatedEvent.EventName,
             JsonSerializer.SerializeToUtf8Bytes(new ConversationCreatedPayload(22, null, null, null,
-                null, null, null, null, null, null)), default);
-        var aggregate = ConversationAggregate.Create(id, "ai", DateTimeOffset.UtcNow, eid, payload.Value).Value;
+                null, null, null, null, null, 9101)), default);
+        var aggregate = ConversationAggregate.Create(
+            id,
+            "ai",
+            DateTimeOffset.UtcNow,
+            eid,
+            payload.Value,
+            aiConfigId: 9101).Value;
         Assert.True((await repo.AppendAsync(aggregate, 0, default)).IsSuccess);
         var worker = services.GetRequiredService<OrderedProjectionWorker>();
         await worker.RebuildStreamAsync(ConversationAggregate.StreamId(id));

@@ -117,7 +117,8 @@ internal sealed class ConversationIntegrationTestHost : IAsyncDisposable
                 typeof(ConversationContactUpdatedEvent),
                 typeof(ConversationClosedEvent),
                 typeof(ConversationMessageCreatedEvent),
-                typeof(ConversationMessagesReadEvent));
+                typeof(ConversationMessagesReadEvent),
+                typeof(ConversationModeChangedEvent));
             if (failFirstAppend)
             {
                 DecorateEventStoreWithFirstAppendFailure(builder.Services);

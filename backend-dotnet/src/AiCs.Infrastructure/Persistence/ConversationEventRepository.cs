@@ -699,7 +699,9 @@ public sealed class ConversationEventRepository(
         && domainEvent.EventVersion == 1
         && GetEventType(domainEvent) is not null
         && (GetProtectedPayload(domainEvent) is not null
-            || domainEvent is ConversationClosedEvent or ConversationMessagesReadEvent);
+            || domainEvent is ConversationClosedEvent
+                or ConversationMessagesReadEvent
+                or ConversationModeChangedEvent);
 
     private static string? GetEventType(ConversationDomainEvent domainEvent) => domainEvent switch
     {
@@ -709,6 +711,7 @@ public sealed class ConversationEventRepository(
         ConversationClosedEvent => ConversationClosedEvent.EventName,
         ConversationMessageCreatedEvent => ConversationMessageCreatedEvent.EventName,
         ConversationMessagesReadEvent => ConversationMessagesReadEvent.EventName,
+        ConversationModeChangedEvent => ConversationModeChangedEvent.EventName,
         _ => null
     };
 
