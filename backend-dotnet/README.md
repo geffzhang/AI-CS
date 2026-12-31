@@ -1,11 +1,11 @@
 # AI-CS .NET 10 backend
 
-This directory contains the .NET 10 identity and human chat APIs and their tests. The Go implementation and the pinned differential corpus remain the behavior reference.
+This directory contains the .NET 10 identity, human chat, and authenticated WebSocket realtime APIs and their tests. The Go implementation and the pinned differential corpus remain the behavior reference.
 
 ## Prerequisites
 
 - .NET 10 SDK. [`global.json`](global.json) requests SDK `10.0.100` and allows `latestFeature` roll-forward.
-- Docker Desktop or another Docker daemon for Testcontainers integration tests and the disposable PostgreSQL example below.
+- Docker Desktop or another Docker daemon for Testcontainers Redis/PostgreSQL tests and the disposable PostgreSQL example below.
 - PowerShell 7.5+, Python 3, Git, and Go for the differential runner and Go reference checks.
 - NuGet restore uses the public `nuget.org` source configured in [`NuGet.Config`](NuGet.Config).
 
@@ -28,6 +28,8 @@ The API requires `ConnectionStrings__Postgres` and `ENCRYPTION_KEY` in its proce
 - `ENCRYPTION_KEY` must be exactly 64 hexadecimal characters or exactly 32 UTF-8 bytes.
 - `ADMIN_USERNAME` is optional and defaults to `admin`.
 - `ADMIN_PASSWORD` is optional. If it is absent, default-admin creation is skipped. If configured, the account is created only when the username does not already exist; startup does not replace an existing password.
+
+Redis realtime relay is optional. Configure `Realtime:Redis:ConnectionString` with a StackExchange.Redis connection string and optionally set `Realtime:Redis:Channel` (default `ai_cs:ws_events`). For compatibility, the Go environment variables `REDIS_URL` or `REDIS_ADDR`, `REDIS_PASSWORD`, `REDIS_DB`, and `REDIS_WS_CHANNEL` are also accepted; `REDIS_URL` takes precedence over `REDIS_ADDR`. With no Redis configuration, no Redis connection is created. If Redis is unavailable at startup or at runtime, local WebSocket delivery remains active and logs omit connection material. Pub/Sub is best effort without replay, and online-agent presence is node-local.
 
 Before serving requests, startup initializes the Compendium PostgreSQL event-store schema, applies SQL migrations, validates the encryption key, recovers identity and conversation projections, and waits for the identity projection to reach the identity stream version. Keep credentials and key material in environment variables; do not commit them or include them in logs.
 
@@ -76,7 +78,7 @@ This example is for local development only. The generated database password, enc
 
 ## API routes
 
-The controllers expose each route under both the root prefix and `/api`:
+The HTTP controllers expose each route under both the root prefix and `/api`; the WebSocket endpoint is mapped at both `/ws` and `/api/ws`:
 
 | Method | Root route | `/api` route |
 |---|---|---|
@@ -99,6 +101,11 @@ The controllers expose each route under both the root prefix and `/api`:
 | `POST` | `/conversations/{id}/close` | `/api/conversations/{id}/close` |
 | `POST`, `GET` | `/messages` | `/api/messages` |
 | `PUT` | `/messages/read` | `/api/messages/read` |
+| `GET` | `/ws` | `/api/ws` |
+
+### WebSocket realtime
+
+Visitor connections use `/ws?conversation_id=42&access_token=<visitor-token>` (or `/api/ws`); `is_visitor` defaults to true. The `X-Conversation-Token` header is accepted as a fallback. Agent connections set `is_visitor=false`, `agent_id`, and `ws_token`; the token subject must match the agent ID, and non-admin agents require the `chat` permission. Realtime events include conversation messages, read updates, visitor status, and typing. Redis `scope` and `source` metadata are internal and are not sent to WebSocket clients.
 
 Initialize with a positive `visitor_id` and omitted or `human` chat mode. Use the returned token in `X-Conversation-Token` (preferred over the `access_token` query parameter). Agent operations use the authenticated agent and effective permissions, never `X-User-Id`. A signed-in non-admin without `chat` must provide a valid visitor token to send as a visitor. JSON attachments carry metadata only.
 
@@ -164,4 +171,4 @@ The test starts and stops its own host process. Do not start a second host on po
 
 ## Deferred scope
 
-This slice does not implement avatar or multipart file storage, Supabase Storage, Pgvector/RAG, AI/MEAI integration or AI configuration transfer, WebSockets, email, automatic closure, historical import, or GeoIP lookup.
+This slice does not implement avatar or multipart file storage, Supabase Storage, Pgvector/RAG, AI/MEAI integration or AI configuration transfer, email, automatic closure, historical import, or GeoIP lookup.

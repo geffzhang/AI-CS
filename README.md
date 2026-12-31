@@ -12,7 +12,7 @@
 > 开源的 AI 客服系统：**AI + 人工一体**、可私有化部署、可配置、可观测。  
 > 适合把「官网右下角客服小窗」与「客服工作台」一起落地的团队。
 
-**.NET 10 移植进度**：[PostgreSQL 后端](./backend-dotnet/README.md) 已支持身份管理和人工聊天 HTTP 核心。根路径与 `/api` 共回放 152 个身份及聊天场景，和固定 Go 预期对比为 0 差异。此结果不包含 WebSocket 或 AI 对话，详见[验收记录](./porting/03-acceptance.md)。
+**.NET 10 移植进度**：[PostgreSQL 后端](./backend-dotnet/README.md) 已支持身份管理、人工聊天 HTTP 核心和认证 WebSocket 实时链路。HTTP 根路径与 `/api` 共回放 152 个场景，和固定 Go 预期对比为 0 差异；WebSocket 使用独立契约测试，不计入 HTTP 差分场景。AI 对话仍未实现，详见[验收记录](./porting/03-acceptance.md)。
 
 ## 目录
 
@@ -251,6 +251,8 @@ npm run dev
 | `REDIS_PASSWORD` | Redis 密码（使用 `REDIS_ADDR` 时） | 可选 | 空 | `StrongRedisPwd` |
 | `REDIS_DB` | Redis DB（使用 `REDIS_ADDR` 时） | 可选 | `0` | `0` |
 | `REDIS_WS_CHANNEL` | 分布式 WS 事件频道名 | 可选 | `ai_cs:ws_events` | `ai_cs:ws_events` |
+| `Realtime__Redis__ConnectionString` | .NET 后端 Redis 连接串（StackExchange.Redis 格式） | 可选 | 空 | `redis:6379` |
+| `Realtime__Redis__Channel` | .NET 后端 Redis 频道 | 可选 | `ai_cs:ws_events` | `aics:realtime` |
 | `BACKEND_PORT` | 后端映射到宿主机端口 | 否 | `18080` | `28080` |
 | `FRONTEND_PORT` | 前端映射到宿主机端口 | 否 | `3000` | `13000` |
 | `MILVUS_HOST` | 向量库地址 | 可选（启用 RAG） | `milvus-standalone` | `localhost` |
@@ -308,6 +310,8 @@ npm run dev
 - 单实例可不配置 Redis，系统维持当前行为。
 - 多实例/多副本部署建议配置 `REDIS_URL`（或 `REDIS_ADDR` + `REDIS_PASSWORD` + `REDIS_DB`），用于 WebSocket 事件跨实例同步。
 - 可通过 `REDIS_WS_CHANNEL` 自定义事件频道（默认 `ai_cs:ws_events`）。
+- .NET 10 后端也接受以上兼容变量，或使用 `Realtime__Redis__ConnectionString` / `Realtime__Redis__Channel`。实时连接路由为 `/ws` 和 `/api/ws`；访客须提供会话令牌，客服须使用与 `agent_id` 匹配的 `ws_token`，非管理员还须有 `chat` 权限。
+- Redis Pub/Sub 是尽力而为且不重放；Redis 未配置或不可用时保留进程内推送。在线客服列表和 Presence 仍是节点本地状态，不会通过 Redis 汇总。
 
 <a id="embed"></a>
 

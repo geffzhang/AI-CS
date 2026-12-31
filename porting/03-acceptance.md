@@ -1,6 +1,6 @@
-# 身份与人工聊天 HTTP 验收
+# 身份、人工聊天 HTTP 与实时通信验收
 
-固定 Go `19b298db1d7e47f5532ddcea6051c2e9e3f2988d`，Compendium `c638eb2f2872335f4effcad4d7baabe2d81a1996`。本账记录 Go 参照/差分器，以及 .NET 身份切片的量化验收；不代表其他后端域或生产检索健康能力完成。
+固定 Go `19b298db1d7e47f5532ddcea6051c2e9e3f2988d`，Compendium `c638eb2f2872335f4effcad4d7baabe2d81a1996`。本账记录 Go 参照/差分器，以及 .NET 身份、人工聊天 HTTP 和独立 WebSocket 实时切片的量化验收；不代表其他后端域或生产检索健康能力完成。
 
 ## 重现
 
@@ -64,7 +64,7 @@ Remove-Item Env:\AICS_IDENTITY_INTEGRATION
 
 身份切片当时唯一全量测试失败为 `PostgreSqlEventStoreTests.InitializesAnEmptyProjectionAndAppendsEventsWithOptimisticConcurrency`：全量运行断言空投影时观察到 33 个既有用户；同一测试单独过滤运行通过 1/1。后续聊天切片已隔离测试数据库，复验见下。
 
-已映射身份 API 的根路径和 `/api` 路径，包括登录/登出、管理员用户与客服资料端点。健康差分仅由测试宿主注入 fake 完成；生产 API 尚未接入真实 `IRetrievalHealth`，4 条健康/指标路由仍未验收。头像/Supabase Storage、AI 配置转移、MEAI、Pgvector/RAG、WebSocket 及其他 Go 后端域仍未实现；C01/C02/C03 仅部分覆盖。
+已映射身份 API 的根路径和 `/api` 路径，包括登录/登出、管理员用户与客服资料端点。健康差分仅由测试宿主注入 fake 完成；生产 API 尚未接入真实 `IRetrievalHealth`，4 条健康/指标路由仍未验收。头像/Supabase Storage、AI 配置转移、MEAI、Pgvector/RAG 及其他 Go 后端域仍未实现；WebSocket 由后续独立切片实现，量化结果见本账末尾；C01/C02/C03 仅部分覆盖。
 
 ## 人工聊天 HTTP 核心（Task 8–9）
 
@@ -96,4 +96,26 @@ pwsh -NoProfile -File .\porting\Invoke-IdentityDiff.ps1 -Mode Verify -Suite auth
 dotnet .\backend-dotnet\tests\AiCs.Api.DifferentialTestHost\bin\Release\net10.0\AiCs.Api.DifferentialTestHost.dll --chat
 ```
 
-**零差异仅指固定语料。** AI 模式、AI 模型列表及内部知识库会话未实现，权限检查通过后返回 501；未知非空模式返回 400，而 Go 可接受任意模式。已登录但无 `chat` 权限的非管理员以访客身份发消息必须提供该会话的有效访客令牌，不得冒充客服。未接入可选 XDB 地理查询；数字搜索样例不能证明重音排序等价。历史 MySQL 导入、实时通信、上传、邮件、自动关闭及 UI 不在本次验收范围。
+**零差异仅指固定语料。** AI 模式、AI 模型列表及内部知识库会话未实现，权限检查通过后返回 501；未知非空模式返回 400，而 Go 可接受任意模式。已登录但无 `chat` 权限的非管理员以访客身份发消息必须提供该会话的有效访客令牌，不得冒充客服。未接入可选 XDB 地理查询；数字搜索样例不能证明重音排序等价。历史 MySQL 导入、上传、邮件、自动关闭及 UI 不在本 HTTP 切片验收范围；实时通信由下方独立切片验收。
+
+## .NET 10 认证 WebSocket 实时链路（独立切片）
+
+独立实时切片实现了认证的 `/ws`、`/api/ws` 路由、本机在线状态与 typing 事件，以及可选 Redis Pub/Sub 中继。WebSocket 行为由契约测试验证，不计入 HTTP 差分语料。
+
+| 验收项 | 实测结果 |
+|---|---|
+| Release 方案构建 | 0 警告、0 错误 |
+| .NET 全量测试 | 执行 222、通过 222、失败 0、跳过 0（Domain 29、Application 31、Infrastructure Integration 77、API Contract 85） |
+| WebSocket 契约专项测试 | 10/10 通过 |
+| Redis 中继专项测试 | 5/5 通过 |
+| 实时链路合并专项测试 | 15/15 通过 |
+| Python 差分运行器测试 | 23 项，18 通过、0 失败、5 项环境门控跳过 |
+| 生产聊天 HTTP 差分宿主 | 152 场景、40 个方法/路径组合、0 差异 |
+
+HTTP 差分结果保持不变，不代表 WebSocket 覆盖率。Python 套件的 5 项跳过需要 Docker/Go 参照夹具或单独启用差分宿主；本次已直接运行生产聊天差分宿主。
+
+已批准的实时链路差异与限制：
+
+- 非管理员客服以客服身份连接时必须具备 `chat` 权限。
+- 在线客服列表仍是节点本地状态。
+- Redis Pub/Sub 尽力而为，不重放断连期间漏掉的消息；未配置或 Redis 不可用时，本机实时投递仍继续工作。

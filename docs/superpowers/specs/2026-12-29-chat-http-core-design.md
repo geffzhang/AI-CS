@@ -51,7 +51,7 @@ Use an explicit JSON error body with these messages for the unsupported routes: 
 
 ### Deferred
 
-- WebSocket route, realtime fanout, typing events, online presence, and WebSocket-derived `last_seen_at` updates.
+- WebSocket route, realtime fanout, typing events, online presence, and WebSocket-derived `last_seen_at` updates were deferred by this HTTP-only slice and are implemented by the later [WebSocket realtime slice](../plans/2026-12-31-websocket-realtime-implementation.md).
 - Multipart `POST /messages/upload` and storage providers.
 - AI/MEAI generation, model configuration, and AI-generated messages.
 - Offline email notifications and automated stale-conversation closure.
@@ -118,7 +118,7 @@ Register all new event types before deserialization. HTTP write commands append 
 - All AI/internal scenarios return an explicit `501` until their later implementation; they are not part of this slice's equivalence claim.
 - Unknown non-empty `chat_mode` values are rejected with `400`, rather than being stored as arbitrary modes as the Go implementation currently permits.
 - Optional configured IP2Region XDB lookup is not ported; newly resolved locations may remain empty where the Go deployment has XDB data. Existing stored locations remain visible.
-- Realtime delivery, presence, typing, and WebSocket authorization remain unverified and unavailable.
+- Realtime delivery, presence, typing, and WebSocket authorization were unavailable at this HTTP-core slice's acceptance. They are now implemented by the separate WebSocket realtime slice; its tests and residual node-local presence / best-effort Redis behavior are recorded in [the porting acceptance ledger](../../../porting/03-acceptance.md).
 - The query projection contains plaintext fields required by HTTP and search, while the event source is encrypted. Closing is not erasure; a separate retention/erasure design is required before adding conversation deletion.
 - MySQL and PostgreSQL search/collation differences may require an explicit compatibility implementation; accept none without corpus evidence and a difference-ledger entry.
 - No historical MySQL conversations or messages are imported.
