@@ -70,9 +70,17 @@ public sealed class KnowledgeBaseController(
             Request,
             cancellationToken,
             static () => new CreateBody());
-        if (body.Value is not { Name: { Length: > 0 } } input)
+        if (!body.IsValid)
         {
             return ApiControllerSupport.Error(this, 400, "请求参数错误");
+        }
+
+        if (body.Value is not { Name: { Length: > 0 } } input)
+        {
+            return ApiControllerSupport.Error(
+                this,
+                400,
+                "Key: 'Name' Error:Field validation for 'Name' failed on the 'required' tag");
         }
 
         var result = await commands.CreateAsync(

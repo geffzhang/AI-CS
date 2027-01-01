@@ -211,7 +211,9 @@ public sealed class KnowledgeBaseControllerContractTests(PostgreSqlApiFixture fi
                 $"{prefix}/knowledge-bases",
                 new { name = string.Empty, description = "empty name" }),
             HttpStatusCode.BadRequest);
-        Assert.False(string.IsNullOrWhiteSpace(emptyName.GetProperty("error").GetString()));
+        Assert.Equal(
+            "Key: 'Name' Error:Field validation for 'Name' failed on the 'required' tag",
+            emptyName.GetProperty("error").GetString());
 
         const string whitespaceName = "  ";
         var whitespace = await JsonAsync(
@@ -266,6 +268,22 @@ public sealed class KnowledgeBaseControllerContractTests(PostgreSqlApiFixture fi
         var missingDelete = await JsonAsync(
             await client.DeleteAsync($"{prefix}/knowledge-bases/{missingId}"));
         Assert.Equal("删除成功", missingDelete.GetProperty("message").GetString());
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("/api")]
+    public async Task DeleteOfAbsentUnsignedIdAboveInt64MaxReturnsSuccessLikePinnedGo(string prefix)
+    {
+        await using var factory = fixture.CreateFactory();
+        using var client = factory.CreateClient();
+        await AuthenticateAsync(factory, client, "agent", ["knowledge"]);
+
+        // The pinned Go model uses uint and its MySQL GORM delete treats zero affected rows as success.
+        var response = await JsonAsync(
+            await client.DeleteAsync($"{prefix}/knowledge-bases/{ulong.MaxValue}"));
+        Assert.Equal(new[] { "message" }, response.EnumerateObject().Select(property => property.Name));
+        Assert.Equal("删除成功", response.GetProperty("message").GetString());
     }
 
     [Theory]
