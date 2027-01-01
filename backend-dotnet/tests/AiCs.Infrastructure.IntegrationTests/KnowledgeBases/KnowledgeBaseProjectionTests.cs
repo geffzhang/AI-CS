@@ -18,12 +18,17 @@ public sealed class KnowledgeBaseProjectionTests(PostgreSqlFixture fixture)
             await fixture.CreateIsolatedDatabaseAsync());
         var services = host.Services;
         var commands = services.GetRequiredService<IKnowledgeBaseCommandService>();
+        var queries = services.GetRequiredService<IKnowledgeBaseQueries>();
 
         var created = await commands.CreateAsync(
             new KnowledgeBaseCreateRequest("Manuals", "Reference documents"),
             CancellationToken.None);
 
         Assert.True(created.IsSuccess, created.Error?.Message);
+        var projected = await queries.FindByIdAsync(created.Value.Id, CancellationToken.None);
+        Assert.True(projected.IsSuccess, projected.Error?.Message);
+        Assert.NotNull(projected.Value);
+        Assert.Equal(created.Value, projected.Value);
         Assert.Equal("Manuals", created.Value.Name);
         Assert.Equal("Reference documents", created.Value.Description);
         Assert.Equal(0, created.Value.DocumentCount);
