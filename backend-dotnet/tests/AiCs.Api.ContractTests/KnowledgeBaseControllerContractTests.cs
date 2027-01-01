@@ -177,10 +177,18 @@ public sealed class KnowledgeBaseControllerContractTests(PostgreSqlApiFixture fi
                 new { rag_enabled = true }));
         Assert.True(enabled.GetProperty("rag_enabled").GetBoolean());
 
+        var nullRagEnabled = await JsonAsync(
+            await client.SendAsync(JsonRequest(
+                HttpMethod.Patch,
+                $"{prefix}/knowledge-bases/{id}/rag-enabled",
+                """{"rag_enabled":null}""")));
+        Assert.False(nullRagEnabled.GetProperty("rag_enabled").GetBoolean());
+
         var otherPrefix = prefix.Length == 0 ? "/api" : string.Empty;
         var alias = await JsonAsync(
             await client.GetAsync($"{otherPrefix}/knowledge-bases/{id}"));
-        Assert.True(JsonElement.DeepEquals(enabled, alias));
+        Assert.False(alias.GetProperty("rag_enabled").GetBoolean());
+        Assert.True(JsonElement.DeepEquals(nullRagEnabled, alias));
 
         var legacy = await JsonAsync(
             await client.GetAsync($"{prefix}/knowledge-bases/not-an-id/documents"));

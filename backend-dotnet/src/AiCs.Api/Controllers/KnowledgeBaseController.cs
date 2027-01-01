@@ -161,7 +161,7 @@ public sealed class KnowledgeBaseController(
 
         var result = await commands.UpdateAsync(
             (long)parsedId,
-            new KnowledgeBaseUpdateRequest(null, null, input.RagEnabled),
+            new KnowledgeBaseUpdateRequest(null, null, input.RagEnabled ?? false),
             cancellationToken);
         return result.IsSuccess
             ? Ok(result.Value)
@@ -246,5 +246,5 @@ public sealed class KnowledgeBaseController(
         string? Description = null,
         bool? RagEnabled = null);
 
-    private sealed record RagEnabledBody(bool RagEnabled = false);
+    private sealed record RagEnabledBody(bool? RagEnabled = null);
 }
