@@ -17,11 +17,16 @@ public sealed class AgentPermissionSupport(IUserQueries users, IConversationQuer
     public Task<ActionResult<ConversationActor>> RequireAsync(ClaimsPrincipal principal, string permission,
         CancellationToken cancellationToken) => ResolveAsync(principal, permission, null, cancellationToken);
 
+    public Task<ActionResult<ConversationActor>> RequireAuthenticatedAsync(
+        ClaimsPrincipal principal,
+        CancellationToken cancellationToken) =>
+        ResolveAsync(principal, null, null, cancellationToken);
+
     public Task<ActionResult<ConversationActor>> MessageSenderAsync(ClaimsPrincipal principal,
         CreateMessageRequest request, CancellationToken cancellationToken) =>
         ResolveAsync(principal, "chat", request.SenderIsAgent ? null : request.ConversationId, cancellationToken);
 
-    private async Task<ActionResult<ConversationActor>> ResolveAsync(ClaimsPrincipal principal, string permission,
+    private async Task<ActionResult<ConversationActor>> ResolveAsync(ClaimsPrincipal principal, string? permission,
         long? visitorConversationId, CancellationToken cancellationToken)
     {
         if (principal.Identity?.IsAuthenticated != true ||
@@ -39,7 +44,9 @@ public sealed class AgentPermissionSupport(IUserQueries users, IConversationQuer
                 : new ObjectResult(new { error = "权限检查失败" }) { StatusCode = 500 };
         }
 
-        if (caller.Value.Role != "admin" && !caller.Value.Permissions.Contains(permission, StringComparer.Ordinal))
+        if (permission is not null
+            && caller.Value.Role != "admin"
+            && !caller.Value.Permissions.Contains(permission, StringComparer.Ordinal))
         {
             // The command validates the conversation token for every visitor actor.
             if (visitorConversationId is long conversationId) return ConversationActor.Visitor(conversationId);
