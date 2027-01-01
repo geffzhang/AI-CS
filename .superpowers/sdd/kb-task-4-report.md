@@ -59,3 +59,45 @@ dotnet build backend-dotnet\AiCs.slnx -c Release
 - Added the authentication-only permission resolver without changing existing `RequireAsync` call semantics.
 - Added PostgreSQL-backed contract tests for authorization order, aliases, JSON fields/timestamps, validation, missing records, PATCH defaults, and the deletion guard.
 - No document CRUD, ingestion, embedding, vector/FAQ/retrieval, embedding-config, or access-setting implementation was added.
+
+## Task 4 review findings
+
+### Finding 1: required knowledge-base name
+
+Confirmed the pinned binder response before changing the API: `backend/go.mod` pins Gin `v1.10.1` and validator `v10.27.0`. Running `ShouldBindJSON` with the controller's anonymous request struct and an empty `name` produced exactly:
+
+```text
+Key: 'Name' Error:Field validation for 'Name' failed on the 'required' tag
+```
+
+The contract test now asserts this exact error for both the root and `/api` route; its whitespace-only name case remains accepted. The controller returns this binder error only for a valid JSON body with a missing/empty name, retaining the generic response for malformed JSON.
+
+TDD RED (before the controller change, exit code 1):
+
+```text
+Expected: "Key: 'Name' Error:Field validation for 'N"···
+Actual:   "请求参数错误"
+失败!  - 失败:     2，通过:    12，已跳过:     0，总计:    14，持续时间: 51 s - AiCs.Api.ContractTests.dll (net10.0)
+```
+
+### Finding 2: unsigned delete above `long.MaxValue`
+
+Preserved the successful idempotent delete response; no 500 mapping was added. The pinned Go source confirms the behavior: `backend/models/knowledge_base.go` declares the model ID as `uint`; `backend/controller/knowledge_base_controller.go` parses a `uint64`, converts it to `uint`, and responds 200 when deletion returns no error; `backend/repository/knowledge_base_repository.go` returns only `r.db.Delete(...).Error`, without treating zero affected rows as failure. `backend/go.mod` pins GORM `v1.31.0` and its MySQL driver `v1.6.0`; the checked Go target is `amd64`, so `uint` holds the full `uint64` range. GORM records the SQL error and affected-row count separately, and the repository checks only the error. Therefore an absent ID such as `ulong.MaxValue` in the ordinary empty-record case remains a successful delete. The PostgreSQL `bigint` projection cannot represent it, so the .NET early success response is consistent with that pinned-Go behavior.
+
+Added a focused contract test for `ulong.MaxValue` through both root and `/api` routes, asserting HTTP 200 and `{"message":"删除成功"}`.
+
+### Verification
+
+Focused command (exit code 0):
+
+```text
+dotnet test backend-dotnet\tests\AiCs.Api.ContractTests\AiCs.Api.ContractTests.csproj -c Release --filter FullyQualifiedName~KnowledgeBaseControllerContractTests
+```
+
+Exact test summary:
+
+```text
+已通过! - 失败:     0，通过:    14，已跳过:     0，总计:    14，持续时间: 53 s - AiCs.Api.ContractTests.dll (net10.0)
+```
+
+Contract implementation and tests commit: `cb9677efa236181f6405d194abdf7e66239a9c7b` (`fix: match knowledge base contract errors`).
