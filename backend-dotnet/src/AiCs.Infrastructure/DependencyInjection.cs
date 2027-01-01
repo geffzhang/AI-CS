@@ -5,6 +5,7 @@ using Compendium.Multitenancy;
 using AiCs.Application.AiConfigurations;
 using AiCs.Application.AiChat;
 using AiCs.Application.Conversations;
+using AiCs.Application.KnowledgeBases;
 using AiCs.Application.Prompts;
 using AiCs.Application.Users;
 using AiCs.Infrastructure.AiChat;
@@ -94,10 +95,16 @@ public static class DependencyInjection
         services.AddSingleton<IConversationQueries, PostgreSqlConversationQueries>();
         services.AddSingleton<IConversationEventRepository, ConversationEventRepository>();
         services.AddSingleton<IConversationIdGenerator, PostgreSqlConversationIdGenerator>();
+        services.AddSingleton<IOrderedProjection, KnowledgeBaseProjectionApplier>();
+        services.AddSingleton<IKnowledgeBaseQueries, PostgreSqlKnowledgeBaseQueries>();
+        services.AddSingleton<IKnowledgeBaseEventRepository, KnowledgeBaseEventRepository>();
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<IVisitorConversationLock>(provider => new PostgreSqlVisitorConversationLock(
             connectionString, provider.GetRequiredService<OrderedProjectionWorker>()));
         services.AddSingleton<ConversationCommandService>();
+        services.AddSingleton<KnowledgeBaseCommandService>();
+        services.AddSingleton<IKnowledgeBaseCommandService>(provider =>
+            provider.GetRequiredService<KnowledgeBaseCommandService>());
         services.AddSingleton<IUserEventRepository, UserEventRepository>();
         services.AddSingleton<IUserQueries, PostgreSqlUserQueries>();
         services.AddSingleton<IUserIdGenerator, PostgreSqlUserIdGenerator>();

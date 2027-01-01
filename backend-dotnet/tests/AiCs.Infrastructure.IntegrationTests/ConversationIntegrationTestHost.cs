@@ -2,6 +2,7 @@ using AiCs.Application.Conversations;
 using AiCs.Domain.AiConfigurations.Events;
 using AiCs.Domain.Conversations.Events;
 using AiCs.Domain.Prompts.Events;
+using AiCs.Domain.KnowledgeBases.Events;
 using AiCs.Domain.Users.Events;
 using AiCs.Infrastructure;
 using AiCs.Infrastructure.Persistence;
@@ -125,7 +126,10 @@ internal sealed class ConversationIntegrationTestHost : IAsyncDisposable
                 typeof(ConversationClosedEvent),
                 typeof(ConversationMessageCreatedEvent),
                 typeof(ConversationMessagesReadEvent),
-                typeof(ConversationModeChangedEvent));
+                typeof(ConversationModeChangedEvent),
+                typeof(KnowledgeBaseCreatedEvent),
+                typeof(KnowledgeBaseUpdatedEvent),
+                typeof(KnowledgeBaseDeletedEvent));
             if (failFirstAppend)
             {
                 DecorateEventStoreWithFirstAppendFailure(builder.Services);

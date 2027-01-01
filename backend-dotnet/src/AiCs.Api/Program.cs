@@ -1,5 +1,6 @@
 using AiCs.Domain.Users;
 using AiCs.Domain.Users.Events;
+using AiCs.Domain.KnowledgeBases.Events;
 using AiCs.Domain.Conversations.Events;
 using AiCs.Domain.AiConfigurations.Events;
 using AiCs.Domain.Prompts.Events;
@@ -46,7 +47,10 @@ builder.Services.AddAiCsInfrastructure(
     typeof(ConversationClosedEvent),
     typeof(ConversationMessageCreatedEvent),
     typeof(ConversationMessagesReadEvent),
-    typeof(ConversationModeChangedEvent));
+    typeof(ConversationModeChangedEvent),
+    typeof(KnowledgeBaseCreatedEvent),
+    typeof(KnowledgeBaseUpdatedEvent),
+    typeof(KnowledgeBaseDeletedEvent));
 var realtimeRedisOptions = RealtimeRedisOptions.FromConfiguration(builder.Configuration);
 builder.Services.AddSingleton(realtimeRedisOptions);
 builder.Services.AddSingleton<ConversationWebSocketHub>();
