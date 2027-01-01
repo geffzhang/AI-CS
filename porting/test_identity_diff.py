@@ -263,6 +263,28 @@ class IdentityDiffTests(unittest.TestCase):
             summary,
             f"{2 * cases} scenarios, {2 * len(routes)} method/path combinations, zero differences.")
 
+    def test_ai_model_fixture_covers_inactive_config_filtering(self):
+        config_scenarios = lines(PORTING / "corpus" / "ai-configs" / "scenarios.jsonl")
+        deactivate = next(
+            (row for row in config_scenarios
+             if row["case"] == "ai-config-deactivate-inactive"),
+            None)
+        self.assertIsNotNone(deactivate)
+        self.assertIs(deactivate["body"].get("is_active"), False)
+
+        config_expected = lines(PORTING / "corpus" / "ai-configs" / "go.expected.jsonl")
+        inactive_read = next(
+            row for row in config_expected if row["case"] == "/ai-config-read-inactive")
+        self.assertIs(inactive_read["body"]["is_active"], False)
+
+        chat_expected = lines(PORTING / "corpus" / "ai-chat" / "go.expected.jsonl")
+        for group, case in (
+            (config_expected, "/ai-config-public-text"),
+            (chat_expected, "/ai-chat-models-default-text"),
+        ):
+            model_list = next(row for row in group if row["case"] == case)["body"]["models"]
+            self.assertNotIn("@config:inactive-text", [model["id"] for model in model_list])
+
     def test_malformed_or_missing_ai_case_sets_fail_before_any_request(self):
         suite = "auth,users,profile,health,conversations,messages,ai-configs,ai-prompts,ai-chat"
         for case_set in ("missing", "malformed"):

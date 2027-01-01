@@ -47,7 +47,8 @@
     "ai-configs": [
       "ai-config-create-public-text", "ai-config-list", "ai-config-create-default-text",
       "ai-config-create-private-text", "ai-config-create-inactive-text", "ai-config-create-public-image",
-      "ai-config-create-temporary", "ai-config-read", "ai-config-update", "ai-config-read-updated",
+      "ai-config-deactivate-inactive", "ai-config-read-inactive", "ai-config-create-temporary",
+      "ai-config-read", "ai-config-update", "ai-config-read-updated",
       "ai-config-public-text", "ai-config-public-image", "ai-config-delete-temporary"
     ],
     "ai-prompts": [

@@ -64,9 +64,10 @@ public sealed class AiConfigurationContractTests(PostgreSqlApiFixture fixture)
         var updated = await ConversationControllerContractTests.JsonAsync(
             await client.PutAsJsonAsync(
                 $"{prefix}/agent/ai-config/{actorId}/{configurationId}",
-                new { model = "model-b", description = "updated" }));
+                new { model = "model-b", description = "updated", is_active = false }));
         Assert.Equal("model-b", updated.GetProperty("model").GetString());
         Assert.Equal("updated", updated.GetProperty("description").GetString());
+        Assert.False(updated.GetProperty("is_active").GetBoolean());
         Assert.DoesNotContain("api_key", updated.EnumerateObject().Select(property => property.Name));
 
         var emptyKeyResponse = await client.PutAsJsonAsync(
