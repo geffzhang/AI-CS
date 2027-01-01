@@ -7,6 +7,7 @@ using AiCs.Application.AiChat;
 using AiCs.Application.Conversations;
 using AiCs.Application.Prompts;
 using AiCs.Application.Users;
+using AiCs.Infrastructure.AiChat;
 using AiCs.Infrastructure.Persistence;
 using AiCs.Infrastructure.Security;
 using Microsoft.Extensions.DependencyInjection;
@@ -80,6 +81,8 @@ public static class DependencyInjection
         services.AddSingleton<IAiConfigurationQueries, PostgreSqlAiConfigurationQueries>();
         services.AddSingleton<IAiGenerationJobStore, AiGenerationJobStore>();
         services.AddSingleton<IAiConfigurationEventRepository, AiConfigurationEventRepository>();
+        services.AddSingleton<IAiChatClientFactory, OpenAiCompatibleChatClientFactory>();
+        services.AddSingleton<AiReplyGenerator>();
         services.AddSingleton<AiConfigurationCommandService>();
         services.AddSingleton<IAiConfigurationCommandService>(provider =>
             provider.GetRequiredService<AiConfigurationCommandService>());

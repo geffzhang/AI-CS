@@ -12,6 +12,7 @@ using AiCs.Api.Serialization;
 using AiCs.Application.Authentication;
 using AiCs.Application.Conversations;
 using AiCs.Infrastructure;
+using AiCs.Infrastructure.AiChat;
 using AiCs.Infrastructure.Persistence;
 using AiCs.Infrastructure.Realtime;
 using AiCs.Infrastructure.Security;
@@ -66,6 +67,7 @@ else
     builder.Services.AddSingleton<IConversationRealtimePublisher>(provider =>
         provider.GetRequiredService<ConversationWebSocketHub>());
 }
+builder.Services.AddHostedService<AiGenerationBackgroundService>();
 builder.Services.AddScoped<ConversationWebSocketEndpoint>();
 builder.Services.AddSingleton(provider => new AgentTokenService(
     TimeProvider.System,

@@ -9,10 +9,12 @@
     <PackageReference Include="Compendium.Infrastructure" />
     <PackageReference Include="Compendium.Multitenancy" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" />
     <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
     <PackageReference Include="Microsoft.Extensions.Options" />
     <PackageReference Include="Npgsql" />
+    <PackageReference Include="OpenAI" />
     <PackageReference Include="StackExchange.Redis" />
   </ItemGroup>
 
