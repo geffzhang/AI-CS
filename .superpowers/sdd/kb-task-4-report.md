@@ -101,3 +101,27 @@ Exact test summary:
 ```
 
 Contract implementation and tests commit: `cb9677efa236181f6405d194abdf7e66239a9c7b` (`fix: match knowledge base contract errors`).
+
+### Finding 3: explicit-null PATCH `rag_enabled`
+
+The Go handler binds `rag_enabled` into a non-pointer `bool`, so both an omitted property and JSON `null` leave the value false. Added a root and `/api` contract assertion that first enables RAG, then sends the literal `{"rag_enabled":null}` and checks both the PATCH response and the GET projection are false.
+
+TDD RED (before the controller change, exit code 1):
+
+```text
+Expected: OK
+Actual:   BadRequest
+失败!  - 失败:     4，通过:    10，已跳过:     0，总计:    14，持续时间: 47 s - AiCs.Api.ContractTests.dll (net10.0)
+```
+
+The explicit-null request failed with 400 on all four root/`/api` and admin/knowledge-agent theory cases. Changed the request body's binding to nullable `bool?` and map `null` to `false`; omission continues to map to false as before.
+
+TDD GREEN (after the controller change, exit code 0):
+
+```text
+已通过! - 失败:     0，通过:    14，已跳过:     0，总计:    14，持续时间: 56 s - AiCs.Api.ContractTests.dll (net10.0)
+```
+
+The reviewer also noted the generic malformed-body error strings as a Minor finding. This change intentionally leaves that separate behavior unchanged.
+
+Fix commit: `68562af82c7503319c88f5203ad157a51f801c2e` (`fix: accept null rag_enabled patch values`).
