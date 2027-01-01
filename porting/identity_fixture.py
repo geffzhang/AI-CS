@@ -180,6 +180,12 @@ def supervise(config, commands):
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             stack.callback(stop, process)
             wait_for(lambda: owns_listener(process, port), 25)
+            require(mysql(
+                "INSERT INTO embedding_configs "
+                "(id, embedding_type, api_url, api_key, model, customer_can_use_kb, "
+                "visitor_web_search_enabled, web_search_source, created_at, updated_at) "
+                "VALUES (1, 'openai', '', '', 'text-embedding-3-small', 1, 0, 'custom', NOW(), NOW())"
+            ) == "")
             print(f"http://{HOST}:{port}/", flush=True)
             phase = "live fixture attestation"
             command = commands.get(timeout=130)

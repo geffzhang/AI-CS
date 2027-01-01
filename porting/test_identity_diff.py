@@ -1,5 +1,8 @@
 import contextlib
+import base64
 from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
 import http.server
 import json
 import os
@@ -24,6 +27,15 @@ def lines(path):
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
+def normalize_route_path(path):
+    path = re.sub(
+        r"@(?:id|conversation|message|config|knowledge-base|embedding-config):[\w-]+|no-id",
+        "@id",
+        path,
+    )
+    return re.sub(r"^/knowledge-bases/[^/]+", "/knowledge-bases/@id", path)
+
+
 def self_comparison_summary(suites=None):
     lock = json.loads((PORTING / "reference-lock.json").read_text(encoding="utf-8"))
     groups = [("identityCases", lock["identityCases"])]
@@ -31,6 +43,8 @@ def self_comparison_summary(suites=None):
         groups.append(("chatCases", lock["chatCases"]))
     if "aiCases" in lock:
         groups.append(("aiCases", lock["aiCases"]))
+    if "knowledgeBaseCases" in lock:
+        groups.append(("knowledgeBaseCases", lock["knowledgeBaseCases"]))
     cases = [case for _, group in groups for name, names in group.items()
              if suites is None or name in suites for case in names]
     routes = set()
@@ -39,7 +53,7 @@ def self_comparison_summary(suites=None):
             if suites is not None and name not in suites:
                 continue
             for scenario in lines(PORTING / "corpus" / name / "scenarios.jsonl"):
-                path = re.sub(r"@(?:id|conversation|message|config):[\w-]+|no-id", "@id", scenario["path"])
+                path = normalize_route_path(scenario["path"])
                 routes.add((scenario["method"], path))
     return (f"{2 * len(cases)} scenarios, {2 * len(routes)} method/path combinations, "
             "zero differences.")
@@ -98,6 +112,7 @@ def counting_stub(response):
         do_POST = _reply
         do_PUT = _reply
         do_DELETE = _reply
+        do_PATCH = _reply
 
         def log_message(self, *_):
             pass
@@ -119,22 +134,29 @@ def counting_stub(response):
 def recording_stub(respond):
     class Handler(http.server.BaseHTTPRequestHandler):
         def _reply(self):
-            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.server.request_body = self.rfile.read(
+                int(self.headers.get("Content-Length", 0))
+            ).decode("utf-8")
             self.server.requests += 1
             self.server.paths.append(self.path)
             self.server.headers_seen.append(dict(self.headers.items()))
-            status, body = self.server.respond(self.server.requests, self.path, self.headers, self.server)
-            payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            response = self.server.respond(self.server.requests, self.path, self.headers, self.server)
+            status, body = response[:2]
+            content_type = response[2] if len(response) == 3 else "application/json; charset=utf-8"
+            payload = b"" if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
+            if content_type:
+                self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
-            self.wfile.write(payload)
+            if payload:
+                self.wfile.write(payload)
 
         do_GET = _reply
         do_POST = _reply
         do_PUT = _reply
         do_DELETE = _reply
+        do_PATCH = _reply
 
         def log_message(self, *_):
             pass
@@ -246,6 +268,266 @@ class IdentityDiffTests(unittest.TestCase):
                 self.assertEqual(server.requests, 0)
             self.rejected(result, diagnostic)
 
+    def test_knowledge_bases_suite_requires_auth_before_any_request(self):
+        with counting_stub(b'{"error":"fixture"}') as (server, address):
+            result = invoke("-Mode", "Verify", "-BaseUri", address, "-Suite", "knowledge-bases")
+            self.assertEqual(server.requests, 0)
+        self.rejected(result, "Suite 'knowledge-bases' requires 'auth'.")
+
+    def test_knowledge_base_cases_and_routes_are_locked_for_both_prefixes(self):
+        lock = json.loads((PORTING / "reference-lock.json").read_text(encoding="utf-8"))
+        groups = lock.get("knowledgeBaseCases", {})
+        self.assertEqual(set(groups), {"knowledge-bases"})
+        cases = groups["knowledge-bases"]
+        self.assertEqual(len(cases), 36)
+        self.assertIn("kb-patch-rag-null", cases)
+        self.assertTrue({
+            "kb-c14-disable-agent-access",
+            "kb-c14-agent-access-after-disable",
+            "kb-c14-admin-access-after-disable",
+            "kb-c14-restore-agent-access",
+        }.issubset(cases))
+
+        scenarios = lines(PORTING / "corpus" / "knowledge-bases" / "scenarios.jsonl")
+        expected = lines(PORTING / "corpus" / "knowledge-bases" / "go.expected.jsonl")
+        self.assertEqual([row["case"] for row in scenarios], cases)
+        self.assertEqual(
+            [row["case"] for row in expected],
+            [f"/{case}" for case in cases] + [f"/api/{case}" for case in cases])
+        routes = {
+            (row["method"], normalize_route_path(row["path"]))
+            for row in scenarios
+        }
+        self.assertTrue({
+            ("GET", "/knowledge-bases"),
+            ("POST", "/knowledge-bases"),
+            ("GET", "/knowledge-bases/@id"),
+            ("PUT", "/knowledge-bases/@id"),
+            ("DELETE", "/knowledge-bases/@id"),
+            ("PATCH", "/knowledge-bases/@id/rag-enabled"),
+            ("GET", "/knowledge-bases/@id/documents"),
+            ("PUT", "/agent/embedding-config"),
+        }.issubset(routes))
+        self.assertIn(
+            f"{2 * len(cases)} scenarios, {2 * len(routes)} method/path combinations, zero differences.",
+            self_comparison_summary({"knowledge-bases"}),
+        )
+
+    def test_knowledge_base_and_embedding_config_aliases_normalize_ids_and_timestamps(self):
+        def timestamp():
+            now = datetime.now(timezone(timedelta(hours=8)))
+            return now.strftime("%Y-%m-%dT%H:%M:%S+08:00")
+
+        with copied_corpus() as corpus:
+            scenario_path = corpus / "health" / "scenarios.jsonl"
+            scenarios = lines(scenario_path)
+            scenarios[0].update(bindKnowledgeBase="main", idKind="knowledgeBase")
+            scenarios[1].update(
+                path="/knowledge-bases/@knowledge-base:main",
+                idKind="knowledgeBase",
+            )
+            scenarios[2].update(
+                bindEmbeddingConfig="singleton",
+                touchEmbeddingConfig="singleton",
+                idKind="embeddingConfig",
+            )
+            scenario_path.write_text(
+                "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in scenarios),
+                encoding="utf-8",
+            )
+
+            expected_path = corpus / "health" / "go.expected.jsonl"
+            expected = lines(expected_path)
+            knowledge_base = {
+                "id": "@knowledge-base:main",
+                "created_at": "@created",
+                "updated_at": "@created",
+            }
+            for index in (0, 3):
+                expected[index]["body"] = knowledge_base.copy()
+            for index in (1, 4):
+                expected[index].update(
+                    path="/knowledge-bases/@knowledge-base:main",
+                    body={"error": "fixture", **knowledge_base},
+                )
+            for index in (2, 5):
+                expected[index]["body"] = {
+                    "id": "@embedding-config:singleton",
+                    "updated_at": "@updated",
+                }
+            expected_path.write_text(
+                "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in expected),
+                encoding="utf-8",
+            )
+
+            def respond(number, _path, _headers, _server):
+                case_index = (number - 1) % 3
+                if case_index < 2:
+                    stamp = server_stamp(server, case_index, timestamp)
+                    body = knowledge_base_raw(case_index, stamp)
+                    if case_index == 1:
+                        body["error"] = "fixture"
+                    return (200 if case_index == 0 else 503), body
+                return 200, {"id": 7, "updated_at": timestamp()}
+
+            def server_stamp(server, case_index, create_timestamp):
+                prefix_index = (server.requests - 1) // 3
+                if case_index == 0:
+                    server.details[prefix_index] = create_timestamp()
+                return server.details[prefix_index]
+
+            def knowledge_base_raw(_case_index, value):
+                return {
+                    "id": 11,
+                    "created_at": value,
+                    "updated_at": value,
+                }
+
+            with recording_stub(respond) as (server, address):
+                result = invoke("-Mode", "Verify", "-CorpusPath", corpus,
+                                "-BaseUri", address, "-Suite", "health")
+            self.assertEqual(server.requests, 6, result.stderr)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("6 scenarios, 6 method/path combinations, zero differences.", result.stdout)
+            self.assertEqual(server.paths[1], "/knowledge-bases/11")
+            self.assertEqual(server.paths[4], "/api/knowledge-bases/11")
+
+    def test_c14_empty_response_markers_are_restricted_to_the_pinned_config_scenario(self):
+        cases = lines(PORTING / "corpus" / "knowledge-bases" / "scenarios.jsonl")
+        scenario = next(row for row in cases if row["case"] == "kb-c14-disable-agent-access")
+        self.assertEqual(scenario["method"], "PUT")
+        self.assertEqual(scenario["path"], "/agent/embedding-config")
+        self.assertIs(scenario.get("allowEmpty404"), True)
+        self.assertIs(scenario.get("allowEmptyMaskedApiKey"), True)
+        self.assertNotIn("api_key", scenario.get("body", {}))
+
+        expected = lines(PORTING / "corpus" / "knowledge-bases" / "go.expected.jsonl")
+        for name in ("/kb-c14-disable-agent-access", "/api/kb-c14-disable-agent-access"):
+            row = next(item for item in expected if item["case"] == name)
+            self.assertEqual(row["body"]["api_key_masked"], "@masked-api-key-empty")
+
+        invalid_markers = (
+            ("health", "health-ok", "allowEmpty404"),
+            ("knowledge-bases", "kb-create-main", "allowEmptyMaskedApiKey"),
+        )
+        for group, case_name, marker in invalid_markers:
+            with self.subTest(marker=marker), copied_corpus() as corpus:
+                path = corpus / group / "scenarios.jsonl"
+                rows = lines(path)
+                next(row for row in rows if row["case"] == case_name)[marker] = True
+                path.write_text(
+                    "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows),
+                    encoding="utf-8",
+                )
+                with counting_stub(b'{"error":"fixture"}') as (server, address):
+                    result = invoke("-Mode", "Verify", "-CorpusPath", corpus,
+                                    "-BaseUri", address, "-Suite", "auth")
+                    self.assertEqual(server.requests, 0)
+                self.rejected(result, "Scenario-only response marker is not permitted")
+
+        with copied_corpus() as corpus:
+            path = corpus / "health" / "go.expected.jsonl"
+            rows = lines(path)
+            rows[0]["body"]["api_key_masked"] = "masked-fixture-value"
+            path.write_text(
+                "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows),
+                encoding="utf-8",
+            )
+            with counting_stub(b'{"error":"fixture"}') as (server, address):
+                result = invoke("-Mode", "Verify", "-CorpusPath", corpus,
+                                "-BaseUri", address, "-Suite", "auth")
+                self.assertEqual(server.requests, 0)
+        self.rejected(result, "API-key value in expected output")
+
+    def test_only_marked_c14_route_accepts_an_empty_non_json_404(self):
+        scenarios = (
+            lines(PORTING / "corpus" / "auth" / "scenarios.jsonl")
+            + lines(PORTING / "corpus" / "knowledge-bases" / "scenarios.jsonl")
+        )
+        key = secrets.token_hex(32)
+
+        def respond(empty_case):
+            def response(number, _path, _headers, server):
+                scenario = scenarios[(number - 1) % len(scenarios)]
+                if scenario["case"] == empty_case:
+                    return 404, None, ""
+                if scenario["case"] == "login-admin" or scenario.get("token"):
+                    body = json.loads(server.request_body)
+                    user_id = server.user_ids[body["username"]]
+                    expiry = int(time.time()) + 86400
+                    payload = base64.urlsafe_b64encode(
+                        f"{user_id}:{expiry}".encode("utf-8")
+                    ).rstrip(b"=").decode("ascii")
+                    signature = base64.urlsafe_b64encode(
+                        hmac.new(key.encode("utf-8"), payload.encode("ascii"), hashlib.sha256).digest()
+                    ).rstrip(b"=").decode("ascii")
+                    return 200, {
+                        "user_id": user_id,
+                        "ws_token": f"{payload}.{signature}",
+                        "ws_token_exp": expiry,
+                    }
+                if scenario.get("bind"):
+                    user_id = 2 if scenario["bind"] == "kb-chat" else 3
+                    server.user_ids[scenario["body"]["username"]] = user_id
+                    return 200, {"user": {"id": user_id}}
+                if scenario.get("bindKnowledgeBase"):
+                    knowledge_base_id = 101 if scenario["bindKnowledgeBase"] == "main" else 102
+                    return 200, {"id": knowledge_base_id}
+                if scenario.get("bindEmbeddingConfig"):
+                    return 200, {
+                        "id": 1,
+                        "updated_at": timestamp_now(),
+                        "api_key_masked": "",
+                    }
+                return scenario["status"], {"error": "fixture"}
+            return response
+
+        def timestamp_now():
+            return datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%dT%H:%M:%S+08:00")
+
+        for empty_case, expected_count in (
+            ("kb-c14-disable-agent-access", 84),
+            ("kb-c14-restore-agent-access", 39),
+        ):
+            with self.subTest(case=empty_case), recording_stub(respond(empty_case)) as (server, address):
+                server.user_ids = {"identity-fixture-admin": 1}
+                result = invoke(
+                    "-Mode", "Verify",
+                    "-BaseUri", address,
+                    "-Suite", "auth,knowledge-bases",
+                    encryption_key=key,
+                    timeout=120,
+                )
+            self.assertEqual(server.requests, expected_count, result.stderr)
+            if empty_case == "kb-c14-disable-agent-access":
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("differences.", result.stderr)
+                self.assertNotIn("expected JSON response", result.stderr)
+            else:
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("expected JSON; actual non-JSON", result.stderr)
+
+    def test_unselected_knowledge_base_scenario_and_expected_corruption_fail_preflight(self):
+        for filename in ("scenarios.jsonl", "go.expected.jsonl"):
+            with self.subTest(filename=filename), copied_corpus() as corpus:
+                path = corpus / "knowledge-bases" / filename
+                rows = lines(path)
+                rows.pop()
+                path.write_text(
+                    "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows),
+                    encoding="utf-8",
+                )
+                with counting_stub(b'{"error":"fixture"}') as (server, address):
+                    result = invoke("-Mode", "Verify", "-CorpusPath", corpus,
+                                    "-BaseUri", address, "-Suite", "auth")
+                    self.assertEqual(server.requests, 0)
+                diagnostic = (
+                    "Required scenario case set differs: knowledge-bases."
+                    if filename == "scenarios.jsonl"
+                    else "Required expected case set differs: knowledge-bases ($.case)"
+                )
+                self.rejected(result, diagnostic)
+
     def test_ai_case_groups_are_locked_and_count_both_prefixes(self):
         lock = json.loads((PORTING / "reference-lock.json").read_text(encoding="utf-8"))
         groups = lock["aiCases"]
@@ -256,8 +538,7 @@ class IdentityDiffTests(unittest.TestCase):
         routes = set()
         for group in groups:
             for scenario in lines(PORTING / "corpus" / group / "scenarios.jsonl"):
-                path = re.sub(r"@(?:id|conversation|message|config):[\w-]+|no-id",
-                              "@id", scenario["path"])
+                path = normalize_route_path(scenario["path"])
                 routes.add((scenario["method"], path))
         self.assertEqual(
             summary,

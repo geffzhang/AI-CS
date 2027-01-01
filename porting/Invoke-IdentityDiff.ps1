@@ -80,14 +80,20 @@ function Read-StrictJson([string]$json, [string]$source, [string]$allowedTokenFi
     } finally { $document.Dispose() }
 }
 
-function Assert-NoApiKeyField($value, [string]$source) {
+function Assert-NoApiKeyField($value, [string]$source, [bool]$allowEmptyMaskedApiKey = $false) {
     if ($value -is [System.Collections.IDictionary]) {
         foreach ($key in $value.Keys) {
-            Assert ($key -cnotmatch '(?i)^api[_-]?key$') "API-key value in expected output (redacted)."
-            Assert-NoApiKeyField $value[$key] $source
+            if ($key -ceq 'api_key_masked') {
+                Assert ($allowEmptyMaskedApiKey -and $value[$key] -is [string] -and
+                    $value[$key] -ceq '@masked-api-key-empty') 'API-key value in expected output (redacted).'
+            } else {
+                Assert ($key -cnotmatch '(?i)^api[_-]?key$') "API-key value in expected output (redacted)."
+                $allowNestedMaskedApiKey = $allowEmptyMaskedApiKey -and $key -ceq 'body'
+                Assert-NoApiKeyField $value[$key] $source $allowNestedMaskedApiKey
+            }
         }
     } elseif ($value -is [array]) {
-        foreach ($item in $value) { Assert-NoApiKeyField $item $source }
+        foreach ($item in $value) { Assert-NoApiKeyField $item $source $allowEmptyMaskedApiKey }
     }
 }
 
@@ -97,7 +103,11 @@ function Read-JsonLines([string]$file, [switch]$ExpectedOutput) {
         $number++
         $row = Read-StrictJson $line "$(Split-Path $file -Leaf), line $number"
         Assert ($row -is [System.Collections.IDictionary]) 'Expected a JSON object.'
-        if ($ExpectedOutput) { Assert-NoApiKeyField $row $file }
+        if ($ExpectedOutput) {
+            $allowEmptyMaskedApiKey = $row.case -cin @(
+                '/kb-c14-disable-agent-access', '/api/kb-c14-disable-agent-access')
+            Assert-NoApiKeyField $row $file $allowEmptyMaskedApiKey
+        }
         $row
     }
 }
@@ -146,13 +156,18 @@ function Is-Integer($value) {
     return ($value -is [int] -or $value -is [long] -or $value -is [System.Numerics.BigInteger])
 }
 
+function Normalize-RoutePath([string]$path) {
+    $path = $path -creplace '@(?:id|conversation|message|config|knowledge-base|embedding-config):[\w-]+|no-id', '@id'
+    return $path -creplace '^/knowledge-bases/[^/]+', '/knowledge-bases/@id'
+}
+
 function Require-Id($id, [string]$location) {
     Assert ((Is-Integer $id) -and $id -gt 0 -and $id -le [uint64]::MaxValue) "$location must be a positive JSON integer."
 }
 
 function Expand-Input($value) {
     if ($value -is [string] -and $value.StartsWith('@')) {
-        if ($value -match '^@(id|conversation|message|access|config):([\w-]+)$') {
+        if ($value -match '^@(id|conversation|message|access|config|knowledge-base|embedding-config):([\w-]+)$') {
             $kind = $Matches[1]
             $alias = $Matches[2]
             switch ($kind) {
@@ -161,6 +176,8 @@ function Expand-Input($value) {
                 'message' { return $state.messages[$alias] }
                 'access' { return $state.accessTokens[$alias] }
                 'config' { return $state.configs[$alias] }
+                'knowledge-base' { return $state.knowledgeBases[$alias] }
+                'embedding-config' { return $state.embeddingConfigs[$alias] }
             }
         }
         return $inputs[$value.Substring(1)]
@@ -233,6 +250,8 @@ function Get-EntityId([string]$kind, [string]$alias) {
         'conversation' { return $state.conversations[$alias] }
         'message' { return $state.messages[$alias] }
         'config' { return $state.configs[$alias] }
+        'knowledgeBase' { return $state.knowledgeBases[$alias] }
+        'embeddingConfig' { return $state.embeddingConfigs[$alias] }
         default { Assert $false "Unknown entity kind at $alias." }
     }
 }
@@ -276,16 +295,33 @@ function Get-EntityAlias([string]$kind, $id, [string]$location, $visitorId = $nu
             Assert ($alias) "Unbound AI configuration at $location."
             return $alias
         }
+        'knowledgeBase' {
+            $alias = $state.reverseKnowledgeBases[$key]
+            Assert ($alias) "Unbound knowledge base at $location."
+            return $alias
+        }
+        'embeddingConfig' {
+            $alias = $state.reverseEmbeddingConfigs[$key]
+            Assert ($alias) "Unbound embedding configuration at $location."
+            return $alias
+        }
         default { Assert $false "Unknown entity kind at $location." }
     }
 }
 
-function Normalize-Body($value, [string]$path, [DateTimeOffset]$finished, [string]$idKind = '') {
+function Normalize-Body(
+    $value, [string]$path, [DateTimeOffset]$finished, [string]$idKind = '',
+    [bool]$allowEmptyMaskedApiKey = $false
+) {
     if ($value -is [System.Collections.IDictionary]) {
         $result = [System.Management.Automation.OrderedHashtable]::new()
         $entityKind = $idKind
         if ($path -match '(?:^|\.)last_message(?:\[|$)') { $entityKind = 'message' }
         if (-not $entityKind) { $entityKind = 'user' }
+        if ($allowEmptyMaskedApiKey) {
+            Assert ($value.Contains('api_key_masked') -and $value.api_key_masked -is [string] -and
+                $value.api_key_masked -ceq '') 'Pinned C14 response must include an empty masked API-key value.'
+        }
         $visitorId = if ($value.Contains('visitor_id')) { $value.visitor_id } else { $null }
         $ownerAlias = $null
         if ($value.Contains('id')) {
@@ -362,6 +398,33 @@ function Normalize-Body($value, [string]$path, [DateTimeOffset]$finished, [strin
                 }
             }
         }
+        if ($entityKind -ceq 'embeddingConfig' -and $value.Contains('updated_at') -and
+            -not $value.Contains('created_at')) {
+            Assert ($ownerKey) "Unbound timestamp owner at $path.updated_at."
+            $updated = Read-Timestamp $value.updated_at "$path.updated_at"
+            Assert ($updated -le $finished.AddMilliseconds(1) -and
+                $updated -ge $now.AddMinutes(-15)) "Timestamp freshness violation at $path.updated_at."
+            $notBefore = $state.notBefore[$ownerKey]
+            if ($null -eq $notBefore) { $notBefore = $now.AddMinutes(-15) }
+            Assert ($updated -ge $notBefore) "Timestamp predates the fixture write at $path.updated_at."
+            $ownerTimes = if ($state.times.ContainsKey($ownerKey)) { $state.times[$ownerKey] } else { @{} }
+            if ($ownerTimes.ContainsKey('updated')) {
+                $sameUpdated = Same-VisibleTimestamp ([string]$value.updated_at) $ownerTimes.updatedText
+                Assert ($sameUpdated -or $updated -gt $ownerTimes.updated) "Timestamp regressed at $path.updated_at."
+                if (-not $hasWrite) {
+                    Assert $sameUpdated "Read changed updated_at at $path."
+                }
+            }
+            if ($hasWrite) {
+                $write = $state.writes[$ownerKey]
+                Assert ($updated -ge $write.before -and $updated -le $write.after) "updated_at is outside the write interval at $path."
+                $state.writes.Remove($ownerKey)
+            }
+            $ownerTimes.updated = $updated
+            $ownerTimes.updatedText = [string]$value.updated_at
+            $state.times[$ownerKey] = $ownerTimes
+            $result.updated_at = '@updated'
+        }
         if ($value.Contains('last_seen_at') -and $value.last_seen_at) {
             Assert ($ownerKey) "Unbound timestamp owner at $path.last_seen_at."
             $lastSeen = Read-Timestamp $value.last_seen_at "$path.last_seen_at"
@@ -395,11 +458,32 @@ function Normalize-Body($value, [string]$path, [DateTimeOffset]$finished, [strin
             }
         }
         foreach ($key in $value.Keys) {
+            if ($key -ceq 'api_key_masked') {
+                Assert ($value[$key] -is [string] -and $value[$key] -ceq '') `
+                    "Credential-shaped response field at $path."
+                if ($allowEmptyMaskedApiKey) {
+                    Assert ($entityKind -ceq 'embeddingConfig' -and $ownerAlias) `
+                        "Credential-shaped response field at $path."
+                    $state.emptyMaskedApiKeyConfigs[$ownerAlias] = $true
+                    $result[$key] = '@masked-api-key-empty'
+                } elseif ($entityKind -ceq 'embeddingConfig' -and $ownerAlias -and
+                    $state.emptyMaskedApiKeyConfigs.ContainsKey([string]$ownerAlias)) {
+                    continue
+                } else {
+                    Assert $false "Credential-shaped response field at $path."
+                }
+                continue
+            }
             Assert ($key -cnotmatch '(?i)password|authorization|^x-agent-token$|secret|api_key|^ws_token$') "Credential-shaped response field at $path."
             if ($key -cin @('created_at', 'updated_at', 'last_seen_at', 'read_at') -and $result.Contains($key)) { continue }
             if ($key -ceq 'id') {
                 $alias = Get-EntityAlias $entityKind $value[$key] "$path.id"
-                $prefix = if ($entityKind -eq 'user') { 'id' } else { $entityKind }
+                $prefix = switch ($entityKind) {
+                    'user' { 'id' }
+                    'knowledgeBase' { 'knowledge-base' }
+                    'embeddingConfig' { 'embedding-config' }
+                    default { $entityKind }
+                }
                 $result[$key] = "@${prefix}:$alias"
             } elseif ($key -ceq 'user_id') {
                 $alias = Get-EntityAlias 'user' $value[$key] "$path.user_id"
@@ -446,7 +530,7 @@ function Json-Type($value) {
 
 function Safe-Value($value) {
     switch (Json-Type $value) {
-        string { if ($value -cmatch '^@(?:id:[\w-]+|conversation:[\w-]+|message:[\w-]+|config:[\w-]+|created|updated|last-seen|read|verified-token|verified-access-token|24h|never)$') { return $value }; return "<string:$($value.Length), redacted>" }
+        string { if ($value -cmatch '^@(?:id:[\w-]+|conversation:[\w-]+|message:[\w-]+|config:[\w-]+|knowledge-base:[\w-]+|embedding-config:[\w-]+|masked-api-key-empty|created|updated|last-seen|read|verified-token|verified-access-token|24h|never)$') { return $value }; return "<string:$($value.Length), redacted>" }
         object { return '<object>' }
         array { return "<array:$($value.Length)>" }
         null { return 'null' }
@@ -489,8 +573,13 @@ function Compare-Json($expected, $actual, [string]$path) {
 
 function Invoke-Scenario($scenario, [string]$prefix) {
     $actualPath = $prefix + $scenario.path
-    foreach ($match in [regex]::Matches($actualPath, '@(id|conversation|message|config):([\w-]+)')) {
-        $kind = if ($match.Groups[1].Value -ceq 'id') { 'user' } else { $match.Groups[1].Value }
+    foreach ($match in [regex]::Matches($actualPath, '@(id|conversation|message|config|knowledge-base|embedding-config):([\w-]+)')) {
+        $kind = switch ($match.Groups[1].Value) {
+            'id' { 'user' }
+            'knowledge-base' { 'knowledgeBase' }
+            'embedding-config' { 'embeddingConfig' }
+            default { $match.Groups[1].Value }
+        }
         $id = Get-EntityId $kind $match.Groups[2].Value
         Require-Id $id 'Request entity'
         $actualPath = $actualPath.Replace($match.Value, [string]$id)
@@ -534,11 +623,17 @@ function Invoke-Scenario($scenario, [string]$prefix) {
         $media = [string]$response.Content.Headers.ContentType
         $status = [int]$response.StatusCode
         Assert-NoSecret $media 'response headers'
-        Assert ($media -cmatch '^application/json(?:;|$)') "At $.content_type: expected JSON; actual non-JSON (redacted), status $status."
-        $allowedTokenField = ''
-        if ($status -eq 200 -and $scenario.Contains('token')) { $allowedTokenField = 'ws_token' }
-        elseif ($status -eq 200 -and $scenario.Contains('bindAccessToken')) { $allowedTokenField = 'access_token' }
-        $body = Read-StrictJson $raw 'response' $allowedTokenField
+        if ($scenario.Contains('allowEmpty404') -and $status -eq 404) {
+            Assert ([string]::IsNullOrEmpty($media) -and [string]::IsNullOrEmpty($raw)) `
+                'Only the explicitly pinned C14 route may return an empty 404.'
+            $body = $null
+        } else {
+            Assert ($media -cmatch '^application/json(?:;|$)') "At $.content_type: expected JSON; actual non-JSON (redacted), status $status."
+            $allowedTokenField = ''
+            if ($status -eq 200 -and $scenario.Contains('token')) { $allowedTokenField = 'ws_token' }
+            elseif ($status -eq 200 -and $scenario.Contains('bindAccessToken')) { $allowedTokenField = 'access_token' }
+            $body = Read-StrictJson $raw 'response' $allowedTokenField
+        }
         if ($status -eq 200 -and $scenario.Contains('bind')) {
             $alias = $scenario.bind
             $value = if ($body.Contains('user')) { $body.user.id } else { $body.user_id }
@@ -574,6 +669,26 @@ function Invoke-Scenario($scenario, [string]$prefix) {
             $state.reverseConfigs[[string]$value] = $alias
             $state.notBefore["config:$alias"] = $before.AddSeconds(-1)
         }
+        if ($status -eq 200 -and $scenario.Contains('bindKnowledgeBase')) {
+            $alias = [string]$scenario.bindKnowledgeBase
+            Assert ($body.Contains('id') -and -not $state.knowledgeBases.ContainsKey($alias)) 'Knowledge-base binding is invalid.'
+            $value = $body.id
+            Require-Id $value 'Created knowledge base'
+            Assert (-not $state.reverseKnowledgeBases.ContainsKey([string]$value)) 'Knowledge-base binding is duplicate.'
+            $state.knowledgeBases[$alias] = $value
+            $state.reverseKnowledgeBases[[string]$value] = $alias
+            $state.notBefore["knowledgeBase:$alias"] = $before.AddSeconds(-1)
+        }
+        if ($status -eq 200 -and $scenario.Contains('bindEmbeddingConfig')) {
+            $alias = [string]$scenario.bindEmbeddingConfig
+            Assert ($body.Contains('id') -and -not $state.embeddingConfigs.ContainsKey($alias)) 'Embedding-configuration binding is invalid.'
+            $value = $body.id
+            Require-Id $value 'Created embedding configuration'
+            Assert (-not $state.reverseEmbeddingConfigs.ContainsKey([string]$value)) 'Embedding-configuration binding is duplicate.'
+            $state.embeddingConfigs[$alias] = $value
+            $state.reverseEmbeddingConfigs[[string]$value] = $alias
+            $state.notBefore["embeddingConfig:$alias"] = $before.AddSeconds(-1)
+        }
         if ($status -eq 200 -and $scenario.Contains('bindAccessToken')) {
             $alias = $scenario.bindAccessToken
             Assert ($scenario.Contains('bindConversation') -and $body.Contains('access_token')) 'Access-token binding requires a conversation init response.'
@@ -602,7 +717,9 @@ function Invoke-Scenario($scenario, [string]$prefix) {
                 @{ kind = 'user'; alias = if ($scenario.Contains('touch')) { $scenario.touch } else { $null } },
                 @{ kind = 'conversation'; alias = if ($scenario.Contains('touchConversation')) { $scenario.touchConversation } else { $null } },
                 @{ kind = 'message'; alias = if ($scenario.Contains('touchMessage')) { $scenario.touchMessage } else { $null } },
-                @{ kind = 'config'; alias = if ($scenario.Contains('touchConfig')) { $scenario.touchConfig } else { $null } }
+                @{ kind = 'config'; alias = if ($scenario.Contains('touchConfig')) { $scenario.touchConfig } else { $null } },
+                @{ kind = 'knowledgeBase'; alias = if ($scenario.Contains('touchKnowledgeBase')) { $scenario.touchKnowledgeBase } else { $null } },
+                @{ kind = 'embeddingConfig'; alias = if ($scenario.Contains('touchEmbeddingConfig')) { $scenario.touchEmbeddingConfig } else { $null } }
             )) {
                 if ($touch.alias) {
                     $key = "$($touch.kind):$($touch.alias)"
@@ -617,7 +734,8 @@ function Invoke-Scenario($scenario, [string]$prefix) {
         }
         $state.responseBefore = $before
         $idKind = if ($scenario.Contains('idKind')) { [string]$scenario.idKind } else { '' }
-        $normalized = Normalize-Body $body '$.body' $finished $idKind
+        $allowEmptyMaskedApiKey = $scenario.Contains('allowEmptyMaskedApiKey')
+        $normalized = Normalize-Body $body '$.body' $finished $idKind $allowEmptyMaskedApiKey
         if ($status -eq 200 -and $scenario.Contains('token')) { $normalized.ws_token = '@verified-token' }
         $row = [ordered]@{ case = $prefix + '/' + $scenario.case; method = $request.Method.Method; path = $scenario.path; status = $status; content_type = $media; body = $normalized }
         return $row
@@ -633,7 +751,7 @@ $fixture = $null
 try {
     $managed = -not $PSBoundParameters.ContainsKey('BaseUri')
     $groups = @('auth', 'users', 'profile', 'health', 'conversations', 'messages',
-        'ai-configs', 'ai-prompts', 'ai-chat')
+        'ai-configs', 'ai-prompts', 'ai-chat', 'knowledge-bases')
     Assert ($Mode -ne 'Record' -or -not $PSBoundParameters.ContainsKey('Suite')) 'Record does not accept -Suite.'
     Assert ($Mode -ne 'Record' -or ($managed -and -not $PSBoundParameters.ContainsKey('CorpusPath'))) 'Record does not accept BaseUri or CorpusPath; it owns the pinned Go fixture and canonical corpus.'
     $selectedGroups = $groups
@@ -664,6 +782,7 @@ try {
         Assert (-not $selectedSet.Contains('ai-chat') -or
             ($selectedSet.Contains('auth') -and $selectedSet.Contains('ai-configs') -and
                 $selectedSet.Contains('conversations') -and $selectedSet.Contains('messages'))) "Suite 'ai-chat' requires 'auth', 'ai-configs', 'conversations' and 'messages'."
+        Assert (-not $selectedSet.Contains('knowledge-bases') -or $selectedSet.Contains('auth')) "Suite 'knowledge-bases' requires 'auth'."
         $selectedGroups = @($groups | Where-Object { $selectedSet.Contains($_) })
     }
     $origin = $null
@@ -709,8 +828,17 @@ try {
         'GET /agent/ai-config/@id/@id', 'PUT /agent/ai-config/@id/@id',
         'DELETE /agent/ai-config/@id/@id', 'GET /agent/prompts', 'PUT /agent/prompts',
         'GET /conversations/ai-models')
-    $required = $identityRequired + $chatRequired + $aiRequired
-    $allowed = $required + @('POST /conversations/internal')
+    $knowledgeBaseRequired = @(
+        'GET /knowledge-bases',
+        'POST /knowledge-bases',
+        'GET /knowledge-bases/@id',
+        'PUT /knowledge-bases/@id',
+        'DELETE /knowledge-bases/@id',
+        'PATCH /knowledge-bases/@id/rag-enabled',
+        'GET /knowledge-bases/@id/documents'
+    )
+    $required = $identityRequired + $chatRequired + $aiRequired + $knowledgeBaseRequired
+    $allowed = $required + @('POST /conversations/internal', 'PUT /agent/embedding-config')
     $cases = @{}
     $routes = @{}
     $scenarios = @{}
@@ -723,7 +851,8 @@ try {
         $pinned = @(
             if ($lock.identityCases.Contains($group)) { $lock.identityCases[$group] }
             elseif ($lock.chatCases.Contains($group)) { $lock.chatCases[$group] }
-            else { $lock.aiCases[$group] }
+            elseif ($lock.aiCases.Contains($group)) { $lock.aiCases[$group] }
+            else { $lock.knowledgeBaseCases[$group] }
         )
         $selected = @($scenarios[$group] | ForEach-Object { $_.case })
         Assert ($selected.Length -eq $pinned.Length -and -not (Compare-Object $pinned $selected -CaseSensitive)) "Required scenario case set differs: $group."
@@ -731,7 +860,25 @@ try {
         foreach ($case in $scenarios[$group]) {
             Assert ($case.case -cmatch '^[a-z0-9-]+$' -and -not $cases.ContainsKey($case.case)) 'Invalid or duplicate scenario name.'
             $cases[$case.case] = $true
-            $route = "$($case.method) $($case.path -creplace '@(?:id|conversation|message|config):[\w-]+|no-id', '@id')"
+            $validC14Route = $group -ceq 'knowledge-bases' -and
+                $case.case -ceq 'kb-c14-disable-agent-access' -and
+                $case.method -ceq 'PUT' -and $case.path -ceq '/agent/embedding-config' -and
+                $case.status -eq 200 -and $case.Contains('body') -and
+                $case.idKind -ceq 'embeddingConfig' -and
+                $case.bindEmbeddingConfig -ceq 'singleton' -and
+                $case.touchEmbeddingConfig -ceq 'singleton' -and
+                $case.body -is [System.Collections.IDictionary] -and
+                $case.body.Contains('customer_can_use_kb') -and
+                $case.body.customer_can_use_kb -is [bool] -and -not $case.body.customer_can_use_kb -and
+                -not $case.body.Contains('api_key')
+            foreach ($marker in @('allowEmpty404', 'allowEmptyMaskedApiKey')) {
+                if ($case.Contains($marker)) {
+                    Assert ($case[$marker] -is [bool] -and $case[$marker] -and $validC14Route) `
+                        'Scenario-only response marker is not permitted outside the pinned C14 config scenario.'
+                }
+            }
+            $normalizedPath = Normalize-RoutePath $case.path
+            $route = "$($case.method) $normalizedPath"
             Assert ($route -cin $allowed -and $case.path -cmatch '^/[a-z][a-z0-9/@:-]*$') 'Scenario uses a path outside the approved route manifest.'
             $routes[$route] = $true
         }
@@ -762,6 +909,9 @@ try {
                     $conversationAliasesByVisitor[$visitorKey] = $alias
                 }
             }
+            $c14 = @($scenarios['knowledge-bases'] | Where-Object { $_.case -ceq 'kb-c14-disable-agent-access' })
+            Assert ($c14.Length -eq 1 -and $c14[0].Contains('allowEmpty404') -and
+                $c14[0].Contains('allowEmptyMaskedApiKey')) 'Pinned C14 scenario must declare both response markers.'
         }
     }
     $selectedScenarioCount = 0
@@ -769,7 +919,8 @@ try {
     foreach ($group in $selectedGroups) {
         $selectedScenarioCount += $scenarios[$group].Length
         foreach ($scenario in $scenarios[$group]) {
-            $route = "$($scenario.method) $($scenario.path -creplace '@(?:id|conversation|message|config):[\w-]+|no-id', '@id')"
+            $normalizedPath = Normalize-RoutePath $scenario.path
+            $route = "$($scenario.method) $normalizedPath"
             $selectedRoutes[$route] = $true
         }
     }
@@ -807,6 +958,9 @@ try {
             ids = @{}; reverse = @{}; tokens = @{}; accessTokens = @{}
             conversations = @{}; reverseConversations = @{}; messages = @{}; reverseMessages = @{}
             configs = @{}; reverseConfigs = @{}
+            knowledgeBases = @{}; reverseKnowledgeBases = @{}
+            embeddingConfigs = @{}; reverseEmbeddingConfigs = @{}
+            emptyMaskedApiKeyConfigs = @{}
             visitorAliases = $conversationAliasesByVisitor
             times = @{}; notBefore = @{}; writes = @{}; changed = @{}; lastId = 0
             nextConversationAlias = 1; nextMessageAlias = 1

@@ -1,0 +1,36 @@
+{"case":"kb-anonymous-list","method":"GET","path":"/knowledge-bases","status":401}
+{"case":"kb-create-no-permission-agent","method":"POST","path":"/admin/agents","auth":"admin","body":{"username":"identity-fixture-kb-chat","password":"@agentPassword","permissions":["chat"]},"status":200,"bind":"kb-chat"}
+{"case":"kb-login-no-permission-agent","method":"POST","path":"/login","body":{"username":"identity-fixture-kb-chat","password":"@agentPassword"},"status":200,"token":"kb-chat"}
+{"case":"kb-agent-list-without-knowledge","method":"GET","path":"/knowledge-bases","auth":"kb-chat","status":403}
+{"case":"kb-create-knowledge-agent","method":"POST","path":"/admin/users","auth":"admin","body":{"username":"identity-fixture-kb-knowledge","password":"@agentPassword","role":"agent","permissions":["knowledge"]},"status":200,"bind":"kb-knowledge"}
+{"case":"kb-login-knowledge-agent","method":"POST","path":"/login","body":{"username":"identity-fixture-kb-knowledge","password":"@agentPassword"},"status":200,"token":"kb-knowledge"}
+{"case":"kb-list-empty","method":"GET","path":"/knowledge-bases","auth":"admin","idKind":"knowledgeBase","status":200}
+{"case":"kb-agent-list-default-open","method":"GET","path":"/knowledge-bases","auth":"kb-knowledge","idKind":"knowledgeBase","status":200}
+{"case":"kb-create-main","method":"POST","path":"/knowledge-bases","auth":"admin","body":{"name":"identity-fixture-main","description":"disposable knowledge-base fixture"},"bindKnowledgeBase":"main","idKind":"knowledgeBase","status":200}
+{"case":"kb-list-created","method":"GET","path":"/knowledge-bases","auth":"admin","idKind":"knowledgeBase","status":200}
+{"case":"kb-agent-list-created","method":"GET","path":"/knowledge-bases","auth":"kb-knowledge","idKind":"knowledgeBase","status":200}
+{"case":"kb-get-main","method":"GET","path":"/knowledge-bases/@knowledge-base:main","auth":"admin","idKind":"knowledgeBase","status":200}
+{"case":"kb-update-partial","method":"PUT","path":"/knowledge-bases/@knowledge-base:main","auth":"admin","body":{"description":"updated disposable description"},"touchKnowledgeBase":"main","idKind":"knowledgeBase","status":200}
+{"case":"kb-get-updated","method":"GET","path":"/knowledge-bases/@knowledge-base:main","auth":"admin","idKind":"knowledgeBase","status":200}
+{"case":"kb-empty-update","method":"PUT","path":"/knowledge-bases/@knowledge-base:main","auth":"admin","body":{},"touchKnowledgeBase":"main","idKind":"knowledgeBase","status":200}
+{"case":"kb-patch-rag-missing","method":"PATCH","path":"/knowledge-bases/@knowledge-base:main/rag-enabled","auth":"admin","body":{},"touchKnowledgeBase":"main","idKind":"knowledgeBase","status":200}
+{"case":"kb-get-rag-disabled","method":"GET","path":"/knowledge-bases/@knowledge-base:main","auth":"admin","idKind":"knowledgeBase","status":200}
+{"case":"kb-patch-rag-enabled","method":"PATCH","path":"/knowledge-bases/@knowledge-base:main/rag-enabled","auth":"admin","body":{"rag_enabled":true},"touchKnowledgeBase":"main","idKind":"knowledgeBase","status":200}
+{"case":"kb-patch-rag-null","method":"PATCH","path":"/knowledge-bases/@knowledge-base:main/rag-enabled","auth":"admin","body":{"rag_enabled":null},"touchKnowledgeBase":"main","idKind":"knowledgeBase","status":200}
+{"case":"kb-placeholder-anonymous","method":"GET","path":"/knowledge-bases/no-id/documents","status":401}
+{"case":"kb-placeholder-agent-without-permission","method":"GET","path":"/knowledge-bases/no-id/documents","auth":"kb-chat","status":200}
+{"case":"kb-invalid-id-zero","method":"GET","path":"/knowledge-bases/0","auth":"admin","status":400}
+{"case":"kb-invalid-id-text","method":"GET","path":"/knowledge-bases/not-numeric","auth":"admin","status":400}
+{"case":"kb-missing-id","method":"GET","path":"/knowledge-bases/18446744073709551615","auth":"admin","status":404}
+{"case":"kb-empty-name","method":"POST","path":"/knowledge-bases","auth":"admin","body":{"name":""},"status":400}
+{"case":"kb-whitespace-name","method":"POST","path":"/knowledge-bases","auth":"admin","body":{"name":"   "},"bindKnowledgeBase":"whitespace","idKind":"knowledgeBase","status":200}
+{"case":"kb-delete-main","method":"DELETE","path":"/knowledge-bases/@knowledge-base:main","auth":"admin","status":200}
+{"case":"kb-get-deleted","method":"GET","path":"/knowledge-bases/@knowledge-base:main","auth":"admin","idKind":"knowledgeBase","status":404}
+{"case":"kb-delete-missing-id","method":"DELETE","path":"/knowledge-bases/18446744073709551615","auth":"admin","status":200}
+{"case":"kb-c14-disable-agent-access","method":"PUT","path":"/agent/embedding-config","auth":"admin","body":{"customer_can_use_kb":false},"bindEmbeddingConfig":"singleton","touchEmbeddingConfig":"singleton","idKind":"embeddingConfig","allowEmpty404":true,"allowEmptyMaskedApiKey":true,"status":200}
+{"case":"kb-c14-agent-access-after-disable","method":"GET","path":"/knowledge-bases","auth":"kb-knowledge","idKind":"knowledgeBase","status":403}
+{"case":"kb-c14-admin-access-after-disable","method":"GET","path":"/knowledge-bases","auth":"admin","idKind":"knowledgeBase","status":200}
+{"case":"kb-c14-restore-agent-access","method":"PUT","path":"/agent/embedding-config","auth":"admin","body":{"customer_can_use_kb":true},"touchEmbeddingConfig":"singleton","idKind":"embeddingConfig","status":200}
+{"case":"kb-cleanup-whitespace-kb","method":"DELETE","path":"/knowledge-bases/@knowledge-base:whitespace","auth":"admin","status":200}
+{"case":"kb-cleanup-no-permission-agent","method":"DELETE","path":"/admin/users/@id:kb-chat","auth":"admin","status":200}
+{"case":"kb-cleanup-knowledge-agent","method":"DELETE","path":"/admin/users/@id:kb-knowledge","auth":"admin","status":200}

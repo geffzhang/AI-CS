@@ -64,5 +64,45 @@
       "ai-chat-delete-public-text", "ai-chat-delete-default-text", "ai-chat-delete-private-text",
       "ai-chat-delete-inactive-text", "ai-chat-delete-public-image", "ai-chat-list-after-delete"
     ]
+  },
+  "knowledgeBaseCases": {
+    "knowledge-bases": [
+      "kb-anonymous-list",
+      "kb-create-no-permission-agent",
+      "kb-login-no-permission-agent",
+      "kb-agent-list-without-knowledge",
+      "kb-create-knowledge-agent",
+      "kb-login-knowledge-agent",
+      "kb-list-empty",
+      "kb-agent-list-default-open",
+      "kb-create-main",
+      "kb-list-created",
+      "kb-agent-list-created",
+      "kb-get-main",
+      "kb-update-partial",
+      "kb-get-updated",
+      "kb-empty-update",
+      "kb-patch-rag-missing",
+      "kb-get-rag-disabled",
+      "kb-patch-rag-enabled",
+      "kb-patch-rag-null",
+      "kb-placeholder-anonymous",
+      "kb-placeholder-agent-without-permission",
+      "kb-invalid-id-zero",
+      "kb-invalid-id-text",
+      "kb-missing-id",
+      "kb-empty-name",
+      "kb-whitespace-name",
+      "kb-delete-main",
+      "kb-get-deleted",
+      "kb-delete-missing-id",
+      "kb-c14-disable-agent-access",
+      "kb-c14-agent-access-after-disable",
+      "kb-c14-admin-access-after-disable",
+      "kb-c14-restore-agent-access",
+      "kb-cleanup-whitespace-kb",
+      "kb-cleanup-no-permission-agent",
+      "kb-cleanup-knowledge-agent"
+    ]
   }
 }
