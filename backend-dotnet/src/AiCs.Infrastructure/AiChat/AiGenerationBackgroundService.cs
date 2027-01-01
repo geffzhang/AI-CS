@@ -120,10 +120,40 @@ public sealed class AiGenerationBackgroundService(
             return Result.Failure(generated.Error);
         }
 
+        var existingReplyAfterGeneration = await conversations.HasAiReplyAsync(
+                job.ConversationId,
+                job.SourceMessageId,
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (existingReplyAfterGeneration.IsFailure)
+        {
+            return Result.Failure(existingReplyAfterGeneration.Error);
+        }
+
+        if (existingReplyAfterGeneration.Value)
+        {
+            return Result.Success();
+        }
+
         var loaded = await conversations.LoadAsync(job.ConversationId, cancellationToken).ConfigureAwait(false);
         if (loaded.IsFailure)
         {
             return Result.Failure(loaded.Error);
+        }
+
+        var existingReplyAfterLoad = await conversations.HasAiReplyAsync(
+                job.ConversationId,
+                job.SourceMessageId,
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (existingReplyAfterLoad.IsFailure)
+        {
+            return Result.Failure(existingReplyAfterLoad.Error);
+        }
+
+        if (existingReplyAfterLoad.Value)
+        {
+            return Result.Success();
         }
 
         var aggregate = loaded.Value;
