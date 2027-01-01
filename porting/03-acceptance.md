@@ -131,16 +131,17 @@ HTTP 差分结果保持不变，不代表 WebSocket 覆盖率。Python 套件的
 | 门槛 | Task 7 实测 |
 |---|---|
 | `dotnet build backend-dotnet\AiCs.slnx -c Release` | 通过；0 警告、0 错误（SDK 11.0.100） |
-| `dotnet test backend-dotnet\AiCs.slnx -c Release` | 执行 288；通过 287、失败 1、跳过 0。Domain 48/48；Application 36/37；API Contract 101/101；Infrastructure Integration 102/102 |
-| 全量 .NET 零失败门槛 | **未通过**；唯一失败 `ConversationCommandServiceTests.InvalidInitializationIsRejected(visitorId: 7, mode: "ai", code: "conversation.ai.unsupported")`，与 Task 6 基线相同；未修改该无关测试 |
+| `dotnet test backend-dotnet\AiCs.slnx -c Release` | 执行 290；通过 289、失败 1、跳过 0。Domain 48/48；Application 36/37；API Contract 103/103；Infrastructure Integration 102/102 |
+| 全量 .NET 基线 | 唯一失败仍是 `ConversationCommandServiceTests.InvalidInitializationIsRejected(visitorId: 7, mode: "ai", code: "conversation.ai.unsupported")`，与 Task 6 基线相同；按用户决定保留，不修无关测试 |
 | `python -B -m unittest -v porting.test_identity_diff` | 29 项；通过 24、失败 0、跳过 5 |
+| `PromptSettingsContractTests` | 5/5 通过；包含缺少 `prompts` 权限时两种路由前缀返回 Go 错误，以及持有该权限的非管理员仍被拒绝 |
 | AI 配置 CRUD 契约 `ConfigurationCrudUsesGoFieldsAndSettingsPermission` | 2/2 通过；覆盖 PUT 保存 `is_active:false`（根路径与 `/api`） |
 | 公开模型过滤契约 `PublicModelRouteFiltersByTypeVisibilityAndActivity` | 2/2 通过；覆盖 inactive 配置不出现在公开列表（根路径与 `/api`） |
 | 最新 Go `Record` | 240 个场景、60 个方法/路径组合、0 自比较差异 |
 | 健康差分宿主门控 `AICS_HEALTH_HOST_INTEGRATION=1` | `DifferentialHealthHostTests` 1/1 通过 |
 | Task 7 完整生产 API Verify（包含 `health`） | 在首个 `health-ok` 请求 `GET /health` 收到 404 非 JSON 后终止；生产 API 未注册 `IRetrievalHealth`。受控健康宿主结果不等于生产健康路由已实现 |
-| 当前语料的生产 API Verify（不含 `health`） | 234 个场景执行、56 个方法/路径组合；92 个字段/状态差异，严格差分门槛未通过 |
+| 当前语料的生产 API Verify（不含 `health`） | 234 个场景执行、56 个方法/路径组合；90 个原始差异，全为已认可的 C07/C09，未批准差异为 0 |
 
-当前 234 场景回放使用临时 loopback .NET API、全新 PostgreSQL 和随机凭据完成；新增的 deactivate/read 两个场景没有引入额外差异。92 项差异分布为：`ai-chat-need-web-search` 40 项及 `ai-chat-messages-after-search` 2 项属于既有 **C07**；`ai-prompt-defaults` 和 `ai-prompt-after-update` 各 24 项属于 **C09**；`ai-prompt-agent-update-denied` 另有 2 项错误消息正文差异，HTTP 403 相同，记为 **C13** 未批准差异，不加入忽略规则。C08、C10、C11、C12 记录的是异步生成历史、持久租约、通知顺序及配置捕获语义，由对应 .NET 测试覆盖，不是同步 HTTP 语料的新增差异。
+当前 234 场景回放使用临时 loopback .NET API、全新 PostgreSQL 和随机凭据完成；inactive 配置覆盖与 C13 修复均没有引入新差异。90 项原始差异分布为：`ai-chat-need-web-search` 40 项及 `ai-chat-messages-after-search` 2 项属于既有 **C07**；`ai-prompt-defaults` 和 `ai-prompt-after-update` 各 24 项属于 **C09**。C13 的两个 403 正文差异已消失；`differences.jsonl` 保留其已解决记录，不用忽略规则。严格 verifier 仍因原始 C07/C09 差异返回非零，但本次 no-health 范围的零未批准差异门槛已满足。C08、C10、C11、C12 记录的是异步生成历史、持久租约、通知顺序及配置捕获语义，由对应 .NET 测试覆盖，不是同步 HTTP 语料的新增差异。
 
-**Task 7 的零未批准差异验收仍未完成**：当前完整 no-health 目标回放已执行，但 C13 仍未批准并存在 2 项差异；生产 `/health` 的 404 范围仍按既定决定保留，不扩展 .NET API。默认 Python 套件跳过的 5 项环境门控为：差分聊天宿主两项、独立健康宿主一项、Go fixture 自比较及语料变异两项。健康宿主门控已单独通过；聊天宿主专用 Python 门控未启用。另新增 AI-chat suite 先决条件：必须连同 `auth,ai-configs,conversations,messages` 运行，避免跳过前置消息时产生动态消息别名漂移；对应测试先观察到 6 次无效 HTTP 请求（RED），加校验后零请求拒绝并通过（GREEN）。
+**Task 7 的 no-health 零未批准差异门槛已通过。** 生产 `/health` 的 404 仍按既定决定保留，不扩展 .NET API；完整 .NET 测试仍有一个用户已批准保留的 Task 6 基线失败。默认 Python 套件跳过的 5 项环境门控为：差分聊天宿主两项、独立健康宿主一项、Go fixture 自比较及语料变异两项。健康宿主门控已单独通过；聊天宿主专用 Python 门控未启用。另新增 AI-chat suite 先决条件：必须连同 `auth,ai-configs,conversations,messages` 运行，避免跳过前置消息时产生动态消息别名漂移；对应测试先观察到 6 次无效 HTTP 请求（RED），加校验后零请求拒绝并通过（GREEN）。

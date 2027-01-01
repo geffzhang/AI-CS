@@ -58,9 +58,17 @@ public sealed class AdminAccessFilter(
 
         if (!string.Equals(caller.Value.Role, "admin", StringComparison.Ordinal))
         {
+            var requiredPermission = context.ActionDescriptor.EndpointMetadata
+                .OfType<AdminAccessPermissionAttribute>()
+                .SingleOrDefault()
+                ?.Permission;
+            var denialMessage = requiredPermission is not null &&
+                                !caller.Value.Permissions.Contains(requiredPermission, StringComparer.Ordinal)
+                ? $"权限不足：缺少功能权限 {requiredPermission}"
+                : "权限不足，只有管理员才能执行此操作";
             context.Result = Error(
                 StatusCodes.Status403Forbidden,
-                "权限不足，只有管理员才能执行此操作");
+                denialMessage);
             return;
         }
 
@@ -69,4 +77,10 @@ public sealed class AdminAccessFilter(
 
     private static ObjectResult Error(int statusCode, string message) =>
         new(new { error = message }) { StatusCode = statusCode };
+}
+
+[AttributeUsage(AttributeTargets.Method, AllowMultiple = false, Inherited = true)]
+public sealed class AdminAccessPermissionAttribute(string permission) : Attribute
+{
+    public string Permission { get; } = permission;
 }

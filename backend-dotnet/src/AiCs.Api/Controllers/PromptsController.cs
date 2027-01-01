@@ -35,6 +35,7 @@ public sealed class PromptsController(
     }
 
     [HttpPut("agent/prompts")]
+    [AdminAccessPermission("prompts")]
     [ServiceFilter(typeof(AdminAccessFilter))]
     public async Task<IActionResult> Update(CancellationToken cancellationToken)
     {

@@ -85,6 +85,23 @@ public sealed class PromptSettingsContractTests(PostgreSqlApiFixture fixture)
         Assert.Equal("权限不足，只有管理员才能执行此操作", denied.GetProperty("error").GetString());
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("/api")]
+    public async Task PromptWritesWithoutPromptsPermissionReturnFeaturePermissionError(string prefix)
+    {
+        await using var factory = fixture.CreateFactory();
+        using var client = factory.CreateClient();
+        var userId = await ConversationControllerContractTests.SignInAsync(factory, client, "chat");
+
+        var denied = await ConversationControllerContractTests.JsonAsync(
+            await client.PutAsJsonAsync(
+                $"{prefix}/agent/prompts",
+                new { user_id = userId, key = "ai_fail_reply", content = "custom" }),
+            HttpStatusCode.Forbidden);
+        Assert.Equal("权限不足：缺少功能权限 prompts", denied.GetProperty("error").GetString());
+    }
+
     private static void SignIn(ApiTestFactory factory, HttpClient client, long userId)
     {
         var token = factory.Services.GetRequiredService<AiCs.Application.Authentication.AgentTokenService>()
