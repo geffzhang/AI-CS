@@ -42,5 +42,26 @@
       "message-create-agent", "message-read-visitor", "message-list-after-read", "message-close",
       "message-create-reopens", "message-conversation-reopened", "message-close-final"
     ]
+  },
+  "aiCases": {
+    "ai-configs": [
+      "ai-config-create-public-text", "ai-config-list", "ai-config-create-default-text",
+      "ai-config-create-private-text", "ai-config-create-inactive-text", "ai-config-create-public-image",
+      "ai-config-create-temporary", "ai-config-read", "ai-config-update", "ai-config-read-updated",
+      "ai-config-public-text", "ai-config-public-image", "ai-config-delete-temporary"
+    ],
+    "ai-prompts": [
+      "ai-prompt-create-agent", "ai-prompt-login-agent", "ai-prompt-defaults",
+      "ai-prompt-agent-update-denied", "ai-prompt-admin-update", "ai-prompt-after-update",
+      "ai-prompt-unsupported-key", "ai-prompt-reset-default", "ai-prompt-delete-agent"
+    ],
+    "ai-chat": [
+      "ai-chat-models-default-text", "ai-chat-models-image", "ai-chat-init-missing-config",
+      "ai-chat-init-private-config", "ai-chat-init-human",
+      "ai-chat-select-public-model", "ai-chat-ordinary-visitor-message", "ai-chat-empty-message",
+      "ai-chat-need-web-search", "ai-chat-messages-after-search", "ai-chat-close-conversation",
+      "ai-chat-delete-public-text", "ai-chat-delete-default-text", "ai-chat-delete-private-text",
+      "ai-chat-delete-inactive-text", "ai-chat-delete-public-image", "ai-chat-list-after-delete"
+    ]
   }
 }

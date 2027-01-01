@@ -80,12 +80,24 @@ function Read-StrictJson([string]$json, [string]$source, [string]$allowedTokenFi
     } finally { $document.Dispose() }
 }
 
-function Read-JsonLines([string]$file) {
+function Assert-NoApiKeyField($value, [string]$source) {
+    if ($value -is [System.Collections.IDictionary]) {
+        foreach ($key in $value.Keys) {
+            Assert ($key -cnotmatch '(?i)^api[_-]?key$') "API-key value in expected output (redacted)."
+            Assert-NoApiKeyField $value[$key] $source
+        }
+    } elseif ($value -is [array]) {
+        foreach ($item in $value) { Assert-NoApiKeyField $item $source }
+    }
+}
+
+function Read-JsonLines([string]$file, [switch]$ExpectedOutput) {
     $number = 0
     foreach ($line in [IO.File]::ReadLines($file)) {
         $number++
         $row = Read-StrictJson $line "$(Split-Path $file -Leaf), line $number"
         Assert ($row -is [System.Collections.IDictionary]) 'Expected a JSON object.'
+        if ($ExpectedOutput) { Assert-NoApiKeyField $row $file }
         $row
     }
 }
@@ -140,7 +152,7 @@ function Require-Id($id, [string]$location) {
 
 function Expand-Input($value) {
     if ($value -is [string] -and $value.StartsWith('@')) {
-        if ($value -match '^@(id|conversation|message|access):(\w+)$') {
+        if ($value -match '^@(id|conversation|message|access|config):([\w-]+)$') {
             $kind = $Matches[1]
             $alias = $Matches[2]
             switch ($kind) {
@@ -148,6 +160,7 @@ function Expand-Input($value) {
                 'conversation' { return $state.conversations[$alias] }
                 'message' { return $state.messages[$alias] }
                 'access' { return $state.accessTokens[$alias] }
+                'config' { return $state.configs[$alias] }
             }
         }
         return $inputs[$value.Substring(1)]
@@ -187,8 +200,20 @@ function Read-Timestamp($value, [string]$location) {
     catch { Assert $false "$location must be a valid calendar timestamp." }
 }
 
+function Read-AIConfigTimestamp($value, [string]$location) {
+    Assert ($value -is [string] -and
+        $value -cmatch '^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$') "$location must be a Go AI-configuration timestamp."
+    try {
+        [DateTimeOffset]::ParseExact(
+            $value, 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture,
+            [Globalization.DateTimeStyles]::AssumeLocal)
+    } catch {
+        Assert $false "$location must be a valid AI-configuration timestamp."
+    }
+}
+
 function Same-VisibleTimestamp([string]$left, [string]$right) {
-    $pattern = '^(?<base>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(?<fraction>\d{1,3}))?(?<offset>[+-]\d\d:\d\d)$'
+    $pattern = '^(?<base>\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d)(?:\.(?<fraction>\d{1,3}))?(?<offset>[+-]\d\d:\d\d|Z)?$'
     $leftMatch = [regex]::Match($left, $pattern)
     $rightMatch = [regex]::Match($right, $pattern)
     Assert ($leftMatch.Success -and $rightMatch.Success) 'Timestamp comparison received an invalid value.'
@@ -207,6 +232,7 @@ function Get-EntityId([string]$kind, [string]$alias) {
         'user' { return $state.ids[$alias] }
         'conversation' { return $state.conversations[$alias] }
         'message' { return $state.messages[$alias] }
+        'config' { return $state.configs[$alias] }
         default { Assert $false "Unknown entity kind at $alias." }
     }
 }
@@ -245,6 +271,11 @@ function Get-EntityAlias([string]$kind, $id, [string]$location, $visitorId = $nu
             }
             return $state.reverseMessages[$key]
         }
+        'config' {
+            $alias = $state.reverseConfigs[$key]
+            Assert ($alias) "Unbound AI configuration at $location."
+            return $alias
+        }
         default { Assert $false "Unknown entity kind at $location." }
     }
 }
@@ -270,7 +301,11 @@ function Normalize-Body($value, [string]$path, [DateTimeOffset]$finished, [strin
         $hasWrite = $ownerKey -and $state.writes.ContainsKey($ownerKey)
         if ($value.Contains('created_at')) {
             Assert ($ownerKey) "Unbound timestamp owner at $path."
-            $created = Read-Timestamp $value.created_at "$path.created_at"
+            $created = if ($entityKind -ceq 'config') {
+                Read-AIConfigTimestamp $value.created_at "$path.created_at"
+            } else {
+                Read-Timestamp $value.created_at "$path.created_at"
+            }
             $notBefore = $state.notBefore[$ownerKey]
             if ($null -eq $notBefore -and $entityKind -eq 'message' -and $value.Contains('conversation_id')) {
                 $conversationAlias = Get-EntityAlias 'conversation' $value.conversation_id "$path.conversation_id"
@@ -282,7 +317,11 @@ function Normalize-Body($value, [string]$path, [DateTimeOffset]$finished, [strin
             Assert ($created -le $finished.AddMilliseconds(1) -and $created -ge $notBefore) "Timestamp freshness violation at $path."
             $updated = $null
             if ($value.Contains('updated_at')) {
-                $updated = Read-Timestamp $value.updated_at "$path.updated_at"
+                $updated = if ($entityKind -ceq 'config') {
+                    Read-AIConfigTimestamp $value.updated_at "$path.updated_at"
+                } else {
+                    Read-Timestamp $value.updated_at "$path.updated_at"
+                }
                 Assert ($created -le $updated -and $updated -le $finished.AddMilliseconds(1)) "Timestamp ordering or freshness violation at $path."
             }
             if ($state.times.ContainsKey($ownerKey)) {
@@ -314,6 +353,8 @@ function Normalize-Body($value, [string]$path, [DateTimeOffset]$finished, [strin
             if ($null -ne $updated) {
                 $result.updated_at = if ($entityKind -eq 'conversation' -and $state.changed.ContainsKey($ownerKey)) {
                     '@updated'
+                } elseif ($entityKind -eq 'config') {
+                    '@updated'
                 } elseif ($created -eq $updated) {
                     '@created'
                 } else {
@@ -337,6 +378,21 @@ function Normalize-Body($value, [string]$path, [DateTimeOffset]$finished, [strin
             $readAt = Read-Timestamp $value.read_at "$path.read_at"
             Assert ($readAt -le $finished.AddMilliseconds(1) -and $readAt -ge $now.AddMinutes(-15)) "Timestamp freshness violation at $path.read_at."
             $result.read_at = '@read'
+        }
+        if ($entityKind -ceq 'prompt' -and $value.Contains('updated_at')) {
+            if ([string]$value.updated_at -ceq '0001-01-01T00:00:00Z') {
+                $result.updated_at = '@updated'
+            } else {
+                try {
+                    $promptUpdated = [DateTimeOffset]::Parse(
+                        [string]$value.updated_at, [Globalization.CultureInfo]::InvariantCulture)
+                } catch {
+                    Assert $false "Invalid prompt timestamp at $path.updated_at."
+                }
+                Assert ($promptUpdated -le $finished.AddMilliseconds(1) -and
+                    $promptUpdated -ge $now.AddMinutes(-15)) "Prompt timestamp freshness violation at $path.updated_at."
+                $result.updated_at = '@updated'
+            }
         }
         foreach ($key in $value.Keys) {
             Assert ($key -cnotmatch '(?i)password|authorization|^x-agent-token$|secret|api_key|^ws_token$') "Credential-shaped response field at $path."
@@ -390,7 +446,7 @@ function Json-Type($value) {
 
 function Safe-Value($value) {
     switch (Json-Type $value) {
-        string { if ($value -cmatch '^@(?:id:\w+|conversation:\w+|message:\w+|created|updated|last-seen|read|verified-token|verified-access-token|24h)$') { return $value }; return "<string:$($value.Length), redacted>" }
+        string { if ($value -cmatch '^@(?:id:[\w-]+|conversation:[\w-]+|message:[\w-]+|config:[\w-]+|created|updated|last-seen|read|verified-token|verified-access-token|24h|never)$') { return $value }; return "<string:$($value.Length), redacted>" }
         object { return '<object>' }
         array { return "<array:$($value.Length)>" }
         null { return 'null' }
@@ -433,7 +489,7 @@ function Compare-Json($expected, $actual, [string]$path) {
 
 function Invoke-Scenario($scenario, [string]$prefix) {
     $actualPath = $prefix + $scenario.path
-    foreach ($match in [regex]::Matches($actualPath, '@(id|conversation|message):(\w+)')) {
+    foreach ($match in [regex]::Matches($actualPath, '@(id|conversation|message|config):([\w-]+)')) {
         $kind = if ($match.Groups[1].Value -ceq 'id') { 'user' } else { $match.Groups[1].Value }
         $id = Get-EntityId $kind $match.Groups[2].Value
         Require-Id $id 'Request entity'
@@ -508,6 +564,16 @@ function Invoke-Scenario($scenario, [string]$prefix) {
                 $state.notBefore["conversation:$alias"] = $before.AddSeconds(-1)
             }
         }
+        if ($status -eq 200 -and $scenario.Contains('bindConfig')) {
+            $alias = [string]$scenario.bindConfig
+            Assert ($body.Contains('id') -and -not $state.configs.ContainsKey($alias)) 'AI configuration binding is invalid.'
+            $value = $body.id
+            Require-Id $value 'Created AI configuration'
+            Assert (-not $state.reverseConfigs.ContainsKey([string]$value)) 'AI configuration binding is duplicate.'
+            $state.configs[$alias] = $value
+            $state.reverseConfigs[[string]$value] = $alias
+            $state.notBefore["config:$alias"] = $before.AddSeconds(-1)
+        }
         if ($status -eq 200 -and $scenario.Contains('bindAccessToken')) {
             $alias = $scenario.bindAccessToken
             Assert ($scenario.Contains('bindConversation') -and $body.Contains('access_token')) 'Access-token binding requires a conversation init response.'
@@ -535,7 +601,8 @@ function Invoke-Scenario($scenario, [string]$prefix) {
             foreach ($touch in @(
                 @{ kind = 'user'; alias = if ($scenario.Contains('touch')) { $scenario.touch } else { $null } },
                 @{ kind = 'conversation'; alias = if ($scenario.Contains('touchConversation')) { $scenario.touchConversation } else { $null } },
-                @{ kind = 'message'; alias = if ($scenario.Contains('touchMessage')) { $scenario.touchMessage } else { $null } }
+                @{ kind = 'message'; alias = if ($scenario.Contains('touchMessage')) { $scenario.touchMessage } else { $null } },
+                @{ kind = 'config'; alias = if ($scenario.Contains('touchConfig')) { $scenario.touchConfig } else { $null } }
             )) {
                 if ($touch.alias) {
                     $key = "$($touch.kind):$($touch.alias)"
@@ -565,7 +632,8 @@ $client = $null
 $fixture = $null
 try {
     $managed = -not $PSBoundParameters.ContainsKey('BaseUri')
-    $groups = @('auth', 'users', 'profile', 'health', 'conversations', 'messages')
+    $groups = @('auth', 'users', 'profile', 'health', 'conversations', 'messages',
+        'ai-configs', 'ai-prompts', 'ai-chat')
     Assert ($Mode -ne 'Record' -or -not $PSBoundParameters.ContainsKey('Suite')) 'Record does not accept -Suite.'
     Assert ($Mode -ne 'Record' -or ($managed -and -not $PSBoundParameters.ContainsKey('CorpusPath'))) 'Record does not accept BaseUri or CorpusPath; it owns the pinned Go fixture and canonical corpus.'
     $selectedGroups = $groups
@@ -590,15 +658,22 @@ try {
                 ($selectedSet.Contains('auth') -and $selectedSet.Contains('users'))) "Suite '$chatSuite' requires 'auth' and 'users'."
         }
         Assert (-not $selectedSet.Contains('messages') -or $selectedSet.Contains('conversations')) "Suite 'messages' requires 'conversations'."
+        foreach ($aiSuite in @('ai-configs', 'ai-prompts')) {
+            Assert (-not $selectedSet.Contains($aiSuite) -or $selectedSet.Contains('auth')) "Suite '$aiSuite' requires 'auth'."
+        }
+        Assert (-not $selectedSet.Contains('ai-chat') -or
+            ($selectedSet.Contains('auth') -and $selectedSet.Contains('ai-configs') -and
+                $selectedSet.Contains('conversations') -and $selectedSet.Contains('messages'))) "Suite 'ai-chat' requires 'auth', 'ai-configs', 'conversations' and 'messages'."
         $selectedGroups = @($groups | Where-Object { $selectedSet.Contains($_) })
     }
     $origin = $null
     $inputs = @{ adminName = 'identity-fixture-admin'; adminPassword = $env:ADMIN_PASSWORD
         agentPassword = $env:IDENTITY_DIFF_AGENT_PASSWORD; newPassword = $env:IDENTITY_DIFF_NEW_PASSWORD
         wrongPassword = $env:IDENTITY_DIFF_WRONG_PASSWORD; reset1Password = $env:IDENTITY_DIFF_RESET1_PASSWORD
-        reset2Password = $env:IDENTITY_DIFF_RESET2_PASSWORD }
+        reset2Password = $env:IDENTITY_DIFF_RESET2_PASSWORD; apiKey = (New-FixtureSecret) }
     $signingKey = $env:ENCRYPTION_KEY
     $sensitive = [Collections.Generic.List[string]]::new()
+    $sensitive.Add($inputs.apiKey)
     if ($managed) {
         $signingKey = New-FixtureSecret
         $dbRoot = New-FixtureSecret
@@ -630,8 +705,12 @@ try {
     $chatRequired = @('POST /conversation/init', 'GET /conversations/@id', 'PUT /conversations/@id/contact',
         'GET /conversations', 'GET /conversations/search', 'POST /conversations/@id/close',
         'POST /messages', 'GET /messages', 'PUT /messages/read')
-    $required = $identityRequired + $chatRequired
-    $allowed = $required + @('POST /conversations/internal', 'GET /conversations/ai-models')
+    $aiRequired = @('POST /agent/ai-config/@id', 'GET /agent/ai-config/@id',
+        'GET /agent/ai-config/@id/@id', 'PUT /agent/ai-config/@id/@id',
+        'DELETE /agent/ai-config/@id/@id', 'GET /agent/prompts', 'PUT /agent/prompts',
+        'GET /conversations/ai-models')
+    $required = $identityRequired + $chatRequired + $aiRequired
+    $allowed = $required + @('POST /conversations/internal')
     $cases = @{}
     $routes = @{}
     $scenarios = @{}
@@ -643,7 +722,8 @@ try {
         Assert ($scenarios[$group].Length -gt 0) "Empty scenario corpus: $group."
         $pinned = @(
             if ($lock.identityCases.Contains($group)) { $lock.identityCases[$group] }
-            else { $lock.chatCases[$group] }
+            elseif ($lock.chatCases.Contains($group)) { $lock.chatCases[$group] }
+            else { $lock.aiCases[$group] }
         )
         $selected = @($scenarios[$group] | ForEach-Object { $_.case })
         Assert ($selected.Length -eq $pinned.Length -and -not (Compare-Object $pinned $selected -CaseSensitive)) "Required scenario case set differs: $group."
@@ -651,12 +731,12 @@ try {
         foreach ($case in $scenarios[$group]) {
             Assert ($case.case -cmatch '^[a-z0-9-]+$' -and -not $cases.ContainsKey($case.case)) 'Invalid or duplicate scenario name.'
             $cases[$case.case] = $true
-            $route = "$($case.method) $($case.path -creplace '@(?:id|conversation|message):\w+|no-id', '@id')"
+            $route = "$($case.method) $($case.path -creplace '@(?:id|conversation|message|config):[\w-]+|no-id', '@id')"
             Assert ($route -cin $allowed -and $case.path -cmatch '^/[a-z][a-z0-9/@:-]*$') 'Scenario uses a path outside the approved route manifest.'
             $routes[$route] = $true
         }
         if ($Mode -eq 'Verify') {
-            $rows = @(Read-JsonLines (Join-Path $dir 'go.expected.jsonl'))
+            $rows = @(Read-JsonLines (Join-Path $dir 'go.expected.jsonl') -ExpectedOutput)
             $pinnedRows = @(foreach ($prefix in @('', '/api')) { foreach ($id in $pinned) { "$prefix/$id" } })
             $selectedRows = @($rows | ForEach-Object { $_.case })
             Assert ($selectedRows.Length -eq $pinnedRows.Length -and -not (Compare-Object $pinnedRows $selectedRows -CaseSensitive)) "Required expected case set differs: $group ($.case)."
@@ -670,7 +750,7 @@ try {
         Assert ($routes.ContainsKey($route)) "Scenario coverage incomplete for $route."
     }
     $conversationAliasesByVisitor = @{}
-    foreach ($group in @('conversations', 'messages')) {
+    foreach ($group in @('conversations', 'messages', 'ai-chat')) {
         foreach ($scenario in $scenarios[$group]) {
             if ($scenario.Contains('bindConversation') -and $scenario.Contains('body') -and
                 $scenario.body.Contains('visitor_id')) {
@@ -689,7 +769,7 @@ try {
     foreach ($group in $selectedGroups) {
         $selectedScenarioCount += $scenarios[$group].Length
         foreach ($scenario in $scenarios[$group]) {
-            $route = "$($scenario.method) $($scenario.path -creplace '@(?:id|conversation|message):\w+|no-id', '@id')"
+            $route = "$($scenario.method) $($scenario.path -creplace '@(?:id|conversation|message|config):[\w-]+|no-id', '@id')"
             $selectedRoutes[$route] = $true
         }
     }
@@ -726,6 +806,7 @@ try {
         $state = @{
             ids = @{}; reverse = @{}; tokens = @{}; accessTokens = @{}
             conversations = @{}; reverseConversations = @{}; messages = @{}; reverseMessages = @{}
+            configs = @{}; reverseConfigs = @{}
             visitorAliases = $conversationAliasesByVisitor
             times = @{}; notBefore = @{}; writes = @{}; changed = @{}; lastId = 0
             nextConversationAlias = 1; nextMessageAlias = 1

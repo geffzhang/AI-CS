@@ -29,6 +29,8 @@ def self_comparison_summary(suites=None):
     groups = [("identityCases", lock["identityCases"])]
     if "chatCases" in lock:
         groups.append(("chatCases", lock["chatCases"]))
+    if "aiCases" in lock:
+        groups.append(("aiCases", lock["aiCases"]))
     cases = [case for _, group in groups for name, names in group.items()
              if suites is None or name in suites for case in names]
     routes = set()
@@ -37,7 +39,7 @@ def self_comparison_summary(suites=None):
             if suites is not None and name not in suites:
                 continue
             for scenario in lines(PORTING / "corpus" / name / "scenarios.jsonl"):
-                path = re.sub(r"@(?:id|conversation|message):[\w-]+|no-id", "@id", scenario["path"])
+                path = re.sub(r"@(?:id|conversation|message|config):[\w-]+|no-id", "@id", scenario["path"])
                 routes.add((scenario["method"], path))
     return (f"{2 * len(cases)} scenarios, {2 * len(routes)} method/path combinations, "
             "zero differences.")
@@ -229,6 +231,93 @@ class IdentityDiffTests(unittest.TestCase):
             result = invoke("-Mode", "Verify", "-BaseUri", address, "-Suite", suite)
             self.assertEqual(server.requests, 0)
         self.rejected(result, "Suite 'messages' requires 'conversations'.")
+
+    def test_ai_suite_dependencies_are_rejected_before_any_request(self):
+        for suite, diagnostic in (
+            ("ai-configs", "Suite 'ai-configs' requires 'auth'."),
+            ("ai-prompts", "Suite 'ai-prompts' requires 'auth'."),
+            ("ai-chat",
+             "Suite 'ai-chat' requires 'auth', 'ai-configs', 'conversations' and 'messages'."),
+            ("auth,ai-configs,ai-chat",
+             "Suite 'ai-chat' requires 'auth', 'ai-configs', 'conversations' and 'messages'."),
+        ):
+            with self.subTest(suite=suite), counting_stub(b'{"error":"fixture"}') as (server, address):
+                result = invoke("-Mode", "Verify", "-BaseUri", address, "-Suite", suite)
+                self.assertEqual(server.requests, 0)
+            self.rejected(result, diagnostic)
+
+    def test_ai_case_groups_are_locked_and_count_both_prefixes(self):
+        lock = json.loads((PORTING / "reference-lock.json").read_text(encoding="utf-8"))
+        groups = lock["aiCases"]
+        self.assertEqual(set(groups), {"ai-configs", "ai-prompts", "ai-chat"})
+        self.assertTrue(all(groups.values()))
+        summary = self_comparison_summary(set(groups))
+        cases = sum(len(names) for names in groups.values())
+        routes = set()
+        for group in groups:
+            for scenario in lines(PORTING / "corpus" / group / "scenarios.jsonl"):
+                path = re.sub(r"@(?:id|conversation|message|config):[\w-]+|no-id",
+                              "@id", scenario["path"])
+                routes.add((scenario["method"], path))
+        self.assertEqual(
+            summary,
+            f"{2 * cases} scenarios, {2 * len(routes)} method/path combinations, zero differences.")
+
+    def test_malformed_or_missing_ai_case_sets_fail_before_any_request(self):
+        suite = "auth,users,profile,health,conversations,messages,ai-configs,ai-prompts,ai-chat"
+        for case_set in ("missing", "malformed"):
+            with self.subTest(case_set=case_set), copied_corpus() as corpus:
+                path = corpus / "ai-configs" / "scenarios.jsonl"
+                rows = lines(path)
+                if case_set == "missing":
+                    rows.pop()
+                else:
+                    rows[0]["case"] = "not-in-the-reference-lock"
+                path.write_text(
+                    "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows),
+                    encoding="utf-8")
+                with counting_stub(b'{"error":"fixture"}') as (server, address):
+                    result = invoke("-Mode", "Verify", "-CorpusPath", corpus,
+                                    "-BaseUri", address, "-Suite", suite)
+                    self.assertEqual(server.requests, 0)
+                self.rejected(result, "Required scenario case set differs: ai-configs.")
+
+    def test_api_key_values_are_rejected_from_expected_output_before_any_request(self):
+        with copied_corpus() as corpus:
+            path = corpus / "ai-configs" / "go.expected.jsonl"
+            rows = (lines(path) if path.is_file() else [{
+                "case": "/ai-config-create-public-text",
+                "method": "POST",
+                "path": "/agent/ai-config/1",
+                "status": 200,
+                "content_type": "application/json",
+                "body": {},
+            }])
+            rows[0]["body"]["api_key"] = "synthetic-fixture-key-never-used"
+            path.write_text(
+                "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows),
+                encoding="utf-8")
+            with counting_stub(b'{"error":"fixture"}') as (server, address):
+                result = invoke(
+                    "-Mode", "Verify", "-CorpusPath", corpus, "-BaseUri", address,
+                    "-Suite", "auth,users,profile,health,conversations,messages,ai-configs,ai-prompts,ai-chat")
+                self.assertEqual(server.requests, 0)
+        self.rejected(result, "API-key value in expected output")
+
+    def test_unapproved_ai_route_fails_before_any_request(self):
+        with copied_corpus() as corpus:
+            path = corpus / "ai-configs" / "scenarios.jsonl"
+            rows = lines(path)
+            rows[0]["path"] = "/agent/not-an-ai-route"
+            path.write_text(
+                "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows),
+                encoding="utf-8")
+            with counting_stub(b'{"error":"fixture"}') as (server, address):
+                result = invoke(
+                    "-Mode", "Verify", "-CorpusPath", corpus, "-BaseUri", address,
+                    "-Suite", "auth,users,profile,health,conversations,messages,ai-configs,ai-prompts,ai-chat")
+                self.assertEqual(server.requests, 0)
+        self.rejected(result, "Scenario uses a path outside the approved route manifest.")
 
     def test_conversation_resume_supplies_visitor_and_marks_updated_conversation(self):
         scenarios = lines(PORTING / "corpus" / "conversations" / "scenarios.jsonl")

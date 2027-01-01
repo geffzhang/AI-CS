@@ -1,0 +1,17 @@
+{"case":"ai-chat-models-default-text","method":"GET","path":"/conversations/ai-models","idKind":"config","status":200}
+{"case":"ai-chat-models-image","method":"GET","path":"/conversations/ai-models","queryParameters":{"model_type":"image"},"idKind":"config","status":200}
+{"case":"ai-chat-init-missing-config","method":"POST","path":"/conversation/init","body":{"visitor_id":9202,"chat_mode":"ai","language":"en"},"status":500}
+{"case":"ai-chat-init-private-config","method":"POST","path":"/conversation/init","body":{"visitor_id":9203,"chat_mode":"ai","ai_config_id":"@config:private-text","language":"en"},"status":500}
+{"case":"ai-chat-init-human","method":"POST","path":"/conversation/init","body":{"visitor_id":9201,"chat_mode":"human","website":"ai-fixture","language":"en"},"status":200,"bindConversation":"ai-chat","bindAccessToken":"ai-chat","idKind":"conversation"}
+{"case":"ai-chat-select-public-model","method":"POST","path":"/conversation/init","body":{"visitor_id":9201,"chat_mode":"ai","ai_config_id":"@config:public-text","language":"en"},"status":200,"bindConversation":"ai-chat","bindAccessToken":"ai-chat","touchConversation":"ai-chat","idKind":"conversation"}
+{"case":"ai-chat-ordinary-visitor-message","method":"POST","path":"/messages","headers":{"X-Conversation-Token":"@access:ai-chat"},"body":{"conversation_id":"@conversation:ai-chat","content":"ordinary visitor message","sender_is_agent":false,"use_knowledge_base":false,"use_llm":false,"use_web_search":false},"status":200,"idKind":"message","touchConversation":"ai-chat"}
+{"case":"ai-chat-empty-message","method":"POST","path":"/messages","headers":{"X-Conversation-Token":"@access:ai-chat"},"body":{"conversation_id":"@conversation:ai-chat","content":"","sender_is_agent":false},"status":400}
+{"case":"ai-chat-need-web-search","method":"POST","path":"/messages","headers":{"X-Conversation-Token":"@access:ai-chat"},"body":{"conversation_id":"@conversation:ai-chat","content":"search request fixture","sender_is_agent":false,"use_knowledge_base":false,"use_llm":false,"use_web_search":false,"need_web_search":true},"status":200,"idKind":"message","touchConversation":"ai-chat"}
+{"case":"ai-chat-messages-after-search","method":"GET","path":"/messages","queryParameters":{"conversation_id":"@conversation:ai-chat","include_ai_messages":"false","access_token":"@access:ai-chat"},"idKind":"message","status":200}
+{"case":"ai-chat-close-conversation","method":"POST","path":"/conversations/@conversation:ai-chat/close","agentHeader":"admin","status":200,"touchConversation":"ai-chat"}
+{"case":"ai-chat-delete-public-text","method":"DELETE","path":"/agent/ai-config/@id:admin/@config:public-text","auth":"admin","status":200}
+{"case":"ai-chat-delete-default-text","method":"DELETE","path":"/agent/ai-config/@id:admin/@config:default-text","auth":"admin","status":200}
+{"case":"ai-chat-delete-private-text","method":"DELETE","path":"/agent/ai-config/@id:admin/@config:private-text","auth":"admin","status":200}
+{"case":"ai-chat-delete-inactive-text","method":"DELETE","path":"/agent/ai-config/@id:admin/@config:inactive-text","auth":"admin","status":200}
+{"case":"ai-chat-delete-public-image","method":"DELETE","path":"/agent/ai-config/@id:admin/@config:image-text","auth":"admin","status":200}
+{"case":"ai-chat-list-after-delete","method":"GET","path":"/agent/ai-config/@id:admin","auth":"admin","idKind":"config","queryParameters":{"user_id":"@id:admin"},"status":200}

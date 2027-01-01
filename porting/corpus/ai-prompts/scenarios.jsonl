@@ -1,0 +1,9 @@
+{"case":"ai-prompt-create-agent","method":"POST","path":"/admin/agents","auth":"admin","body":{"username":"identity-fixture-prompt","password":"@agentPassword","permissions":["prompts"]},"status":200,"bind":"promptagent"}
+{"case":"ai-prompt-login-agent","method":"POST","path":"/login","body":{"username":"identity-fixture-prompt","password":"@agentPassword"},"status":200,"token":"promptagent"}
+{"case":"ai-prompt-defaults","method":"GET","path":"/agent/prompts","auth":"admin","queryParameters":{"user_id":"@id:admin"},"idKind":"prompt","status":200}
+{"case":"ai-prompt-agent-update-denied","method":"PUT","path":"/agent/prompts","auth":"promptagent","body":{"user_id":"@id:promptagent","key":"no_kb_prompt","content":"agent must not change prompts"},"status":403}
+{"case":"ai-prompt-admin-update","method":"PUT","path":"/agent/prompts","auth":"admin","body":{"user_id":"@id:admin","key":"no_kb_prompt","content":"Temporary Task 7 prompt: {{user_message}}"},"status":200}
+{"case":"ai-prompt-after-update","method":"GET","path":"/agent/prompts","auth":"admin","queryParameters":{"user_id":"@id:admin"},"idKind":"prompt","status":200}
+{"case":"ai-prompt-unsupported-key","method":"PUT","path":"/agent/prompts","auth":"admin","body":{"user_id":"@id:admin","key":"unsupported_fixture_key","content":"not accepted"},"status":400}
+{"case":"ai-prompt-reset-default","method":"PUT","path":"/agent/prompts","auth":"admin","body":{"user_id":"@id:admin","key":"no_kb_prompt","content":""},"status":200}
+{"case":"ai-prompt-delete-agent","method":"DELETE","path":"/admin/users/@id:promptagent","auth":"admin","status":200}
