@@ -970,6 +970,34 @@ class ChatDifferentialHostTests(unittest.TestCase):
             self.assertIn("replay failed", result.stderr)
 
 
+@unittest.skipUnless(os.environ.get("AICS_KB_DIFFERENTIAL") == "1",
+                     "requires Docker and the built differential host")
+class KnowledgeBaseDifferentialHostTests(unittest.TestCase):
+    def test_only_registered_c14_differences_are_reported(self):
+        host = ChatDifferentialHostTests.host
+        self.assertTrue(host.is_file(), "Build the differential host before this test.")
+        result = subprocess.run(["dotnet", str(host), "--knowledge-bases"], cwd=ROOT,
+                                capture_output=True, encoding="utf-8", errors="replace", timeout=300)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn("zero differences", result.stdout + result.stderr)
+        issues = result.stderr.splitlines()
+        self.assertTrue(issues)
+        self.assertEqual(issues[-1], f"{len(issues) - 1} differences.", result.stderr)
+        expected = {
+            f"{prefix}/kb-c14-{case}": status
+            for prefix in ("", "/api")
+            for case, status in (
+                ("disable-agent-access", "expected=200 actual=404"),
+                ("agent-access-after-disable", "expected=403 actual=200"),
+                ("restore-agent-access", "expected=200 actual=404"),
+            )
+        }
+        self.assertEqual({line.partition(" ")[0] for line in issues[:-1]}, set(expected))
+        statuses = {(line.partition(" ")[0], line.partition(" $.status ")[2])
+                    for line in issues[:-1] if " $.status " in line}
+        self.assertEqual(statuses, set(expected.items()))
+
+
 @unittest.skipUnless(os.environ.get("AICS_HEALTH_HOST_INTEGRATION") == "1",
                  "requires the built loopback health host")
 class DifferentialHealthHostTests(unittest.TestCase):

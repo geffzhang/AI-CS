@@ -145,3 +145,15 @@ HTTP 差分结果保持不变，不代表 WebSocket 覆盖率。Python 套件的
 当前 234 场景回放使用临时 loopback .NET API、全新 PostgreSQL 和随机凭据完成；inactive 配置覆盖与 C13 修复均没有引入新差异。90 项原始差异分布为：`ai-chat-need-web-search` 40 项及 `ai-chat-messages-after-search` 2 项属于既有 **C07**；`ai-prompt-defaults` 和 `ai-prompt-after-update` 各 24 项属于 **C09**。C13 的两个 403 正文差异已消失；`differences.jsonl` 保留其已解决记录，不用忽略规则。严格 verifier 仍因原始 C07/C09 差异返回非零，但本次 no-health 范围的零未批准差异门槛已满足。C08、C10、C11、C12 记录的是异步生成历史、持久租约、通知顺序及配置捕获语义，由对应 .NET 测试覆盖，不是同步 HTTP 语料的新增差异。
 
 **Task 7 的 no-health 零未批准差异门槛已通过。** 生产 `/health` 的 404 仍按既定决定保留，不扩展 .NET API；完整 .NET 测试仍有一个用户已批准保留的 Task 6 基线失败。默认 Python 套件跳过的 5 项环境门控为：差分聊天宿主两项、独立健康宿主一项、Go fixture 自比较及语料变异两项。健康宿主门控已单独通过；聊天宿主专用 Python 门控未启用。另新增 AI-chat suite 先决条件：必须连同 `auth,ai-configs,conversations,messages` 运行，避免跳过前置消息时产生动态消息别名漂移；对应测试先观察到 6 次无效 HTTP 请求（RED），加校验后零请求拒绝并通过（GREEN）。
+
+## 知识库管理（2027-01-02）
+
+| 验收项 | 实测结果 |
+|---|---|
+| Release 构建 | 0 警告、0 错误 |
+| .NET Release 测试 | 322 项，通过 321、失败 1、跳过 0。Domain 55/55、Application 43/44、API Contract 117/117、Infrastructure Integration 106/106。唯一失败仍为上文已批准保留的 `InvalidInitializationIsRejected`（AI 模式） |
+| Python `porting.test_identity_diff` | 启用 `AICS_KB_DIFFERENTIAL=1` 和 `AICS_CHAT_DIFFERENTIAL=1`，37 项，通过 34、失败 0、跳过 3（健康宿主及两项 Go fixture 测试）。与 Go 并行时两个 AI 预检子用例超时，单独完整重跑通过，未放宽超时 |
+| 固定 Go 自比较 `-Mode Verify` | 312 个场景、76 个方法/路径组合，0 差异。知识库组每个前缀 36 个场景，合计 72 个场景、24 个方法/路径组合 |
+| .NET 差分宿主 `--knowledge-bases` | 全新 PostgreSQL 和临时 API，`auth,knowledge-bases` 共 84 个场景、24 个方法/路径组合。严格 Verify 退出码 **1**，24 条原始诊断，均属 C14，未登记差异 0 |
+
+**C14 仍未解决。** 根路径与 `/api` 各有三个场景不同：关闭、恢复全局配置时 Go 返回 200，.NET 返回空 404；关闭后客服访问知识库时 Go 返回 403，.NET 返回 200。管理员访问一致。每个差异场景有 4 条诊断（状态由场景和基线各检查一次，另有两条响应差异）。仅当同一前缀的关闭请求已返回空 404，回放才允许已标记的恢复请求也以空 404 参与比较；不忽略任何差异。

@@ -9,9 +9,9 @@ using AiCs.Application.Health;
 using Microsoft.Extensions.Logging.Abstractions;
 using Testcontainers.PostgreSql;
 
-if (args is ["--chat"])
+if (args is ["--chat" or "--knowledge-bases"])
 {
-    Environment.ExitCode = await RunChatAsync();
+    Environment.ExitCode = await RunReplayAsync(args[0] == "--knowledge-bases");
     return;
 }
 
@@ -33,8 +33,10 @@ var app = builder.Build();
 app.MapControllers();
 await app.RunAsync();
 
-static async Task<int> RunChatAsync()
+static async Task<int> RunReplayAsync(bool knowledgeBases)
 {
+    var label = knowledgeBases ? "Knowledge base" : "Chat";
+    var suite = knowledgeBases ? "auth,knowledge-bases" : "auth,users,profile,conversations,messages";
     using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(4));
     Console.CancelKeyPress += Cancel;
     void Cancel(object? sender, ConsoleCancelEventArgs e)
@@ -48,7 +50,7 @@ static async Task<int> RunChatAsync()
     {
         var ct = timeout.Token;
         await using var database = new PostgreSqlBuilder("postgres:17.4")
-            .WithDatabase("aics_chat_diff")
+            .WithDatabase(knowledgeBases ? "aics_kb_diff" : "aics_chat_diff")
             .WithPassword(Secret())
             .WithLogger(NullLogger.Instance)
             .Build();
@@ -80,7 +82,7 @@ static async Task<int> RunChatAsync()
             stage = "replay";
             var runner = Child("pwsh", "-NoProfile", "-NonInteractive", "-File",
                 Path.GetFullPath(Path.Combine("porting", "Invoke-IdentityDiff.ps1")),
-                "-Mode", "Verify", "-BaseUri", origin, "-Suite", "auth,users,profile,conversations,messages");
+                "-Mode", "Verify", "-BaseUri", origin, "-Suite", suite);
             runner.Environment["ADMIN_PASSWORD"] = password;
             runner.Environment["ENCRYPTION_KEY"] = key;
             runner.Environment["IDENTITY_DIFF_DISPOSABLE"] = "1";
@@ -93,9 +95,15 @@ static async Task<int> RunChatAsync()
             try
             {
                 var stdout = replay.StandardOutput.ReadToEndAsync(ct);
-                var stderr = replay.StandardError.BaseStream.CopyToAsync(Stream.Null, ct);
+                var stderr = replay.StandardError.ReadToEndAsync(ct);
                 await replay.WaitForExitAsync(ct);
-                await stderr;
+                var diagnostics = await stderr;
+                if (knowledgeBases)
+                {
+                    Console.Write(await stdout);
+                    Console.Error.Write(diagnostics);
+                    return replay.ExitCode;
+                }
                 var report = (await stdout).Trim();
                 if (replay.ExitCode != 0 || !Regex.IsMatch(report,
                     @"\AVerify: [1-9][0-9]{0,5} scenarios, [1-9][0-9]{0,5} method/path combinations, zero differences\.\z"))
@@ -119,12 +127,12 @@ static async Task<int> RunChatAsync()
     }
     catch (OperationCanceledException)
     {
-        Console.Error.WriteLine("Chat differential cancelled or timed out.");
+        Console.Error.WriteLine($"{label} differential cancelled or timed out.");
         return 1;
     }
     catch (Exception error)
     {
-        Console.Error.WriteLine($"Chat {stage} failed ({error.GetType().Name}; diagnostics redacted).");
+        Console.Error.WriteLine($"{label} {stage} failed ({error.GetType().Name}; diagnostics redacted).");
         return 1;
     }
     finally

@@ -620,9 +620,13 @@ function Invoke-Scenario($scenario, [string]$prefix) {
         $media = [string]$response.Content.Headers.ContentType
         $status = [int]$response.StatusCode
         Assert-NoSecret $media 'response headers'
-        if ($scenario.Contains('allowEmpty404') -and $status -eq 404) {
+        # Restore may also find the route absent, but only after disable proved it for this prefix.
+        $restoreMissingRoute = $state.c14RouteMissing -and
+            $scenario.case -ceq 'kb-c14-restore-agent-access' -and $scenario.Contains('allowEmptyMaskedApiKey')
+        if ($status -eq 404 -and ($scenario.Contains('allowEmpty404') -or $restoreMissingRoute)) {
             Assert ([string]::IsNullOrEmpty($media) -and [string]::IsNullOrEmpty($raw)) `
                 'Only the explicitly pinned C14 route may return an empty 404.'
+            $state.c14RouteMissing = $true
             $body = $null
         } else {
             Assert ($media -cmatch '^application/json(?:;|$)') "At $.content_type: expected JSON; actual non-JSON (redacted), status $status."
@@ -970,6 +974,7 @@ try {
             configs = @{}; reverseConfigs = @{}
             knowledgeBases = @{}; reverseKnowledgeBases = @{}
             embeddingConfigs = @{}; reverseEmbeddingConfigs = @{}
+            c14RouteMissing = $false
             visitorAliases = $conversationAliasesByVisitor
             times = @{}; notBefore = @{}; writes = @{}; changed = @{}; lastId = 0
             nextConversationAlias = 1; nextMessageAlias = 1
