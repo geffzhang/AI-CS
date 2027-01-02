@@ -30,7 +30,7 @@
 {"case":"kb-c14-disable-agent-access","method":"PUT","path":"/agent/embedding-config","auth":"admin","body":{"customer_can_use_kb":false},"bindEmbeddingConfig":"singleton","touchEmbeddingConfig":"singleton","idKind":"embeddingConfig","allowEmpty404":true,"allowEmptyMaskedApiKey":true,"status":200}
 {"case":"kb-c14-agent-access-after-disable","method":"GET","path":"/knowledge-bases","auth":"kb-knowledge","idKind":"knowledgeBase","status":403}
 {"case":"kb-c14-admin-access-after-disable","method":"GET","path":"/knowledge-bases","auth":"admin","idKind":"knowledgeBase","status":200}
-{"case":"kb-c14-restore-agent-access","method":"PUT","path":"/agent/embedding-config","auth":"admin","body":{"customer_can_use_kb":true},"touchEmbeddingConfig":"singleton","idKind":"embeddingConfig","status":200}
+{"case":"kb-c14-restore-agent-access","method":"PUT","path":"/agent/embedding-config","auth":"admin","body":{"customer_can_use_kb":true},"touchEmbeddingConfig":"singleton","idKind":"embeddingConfig","allowEmptyMaskedApiKey":true,"status":200}
 {"case":"kb-cleanup-whitespace-kb","method":"DELETE","path":"/knowledge-bases/@knowledge-base:whitespace","auth":"admin","status":200}
 {"case":"kb-cleanup-no-permission-agent","method":"DELETE","path":"/admin/users/@id:kb-chat","auth":"admin","status":200}
 {"case":"kb-cleanup-knowledge-agent","method":"DELETE","path":"/admin/users/@id:kb-knowledge","auth":"admin","status":200}

@@ -105,7 +105,8 @@ function Read-JsonLines([string]$file, [switch]$ExpectedOutput) {
         Assert ($row -is [System.Collections.IDictionary]) 'Expected a JSON object.'
         if ($ExpectedOutput) {
             $allowEmptyMaskedApiKey = $row.case -cin @(
-                '/kb-c14-disable-agent-access', '/api/kb-c14-disable-agent-access')
+                '/kb-c14-disable-agent-access', '/api/kb-c14-disable-agent-access',
+                '/kb-c14-restore-agent-access', '/api/kb-c14-restore-agent-access')
             Assert-NoApiKeyField $row $file $allowEmptyMaskedApiKey
         }
         $row
@@ -464,11 +465,7 @@ function Normalize-Body(
                 if ($allowEmptyMaskedApiKey) {
                     Assert ($entityKind -ceq 'embeddingConfig' -and $ownerAlias) `
                         "Credential-shaped response field at $path."
-                    $state.emptyMaskedApiKeyConfigs[$ownerAlias] = $true
                     $result[$key] = '@masked-api-key-empty'
-                } elseif ($entityKind -ceq 'embeddingConfig' -and $ownerAlias -and
-                    $state.emptyMaskedApiKeyConfigs.ContainsKey([string]$ownerAlias)) {
-                    continue
                 } else {
                     Assert $false "Credential-shaped response field at $path."
                 }
@@ -860,7 +857,7 @@ try {
         foreach ($case in $scenarios[$group]) {
             Assert ($case.case -cmatch '^[a-z0-9-]+$' -and -not $cases.ContainsKey($case.case)) 'Invalid or duplicate scenario name.'
             $cases[$case.case] = $true
-            $validC14Route = $group -ceq 'knowledge-bases' -and
+            $validC14DisableRoute = $group -ceq 'knowledge-bases' -and
                 $case.case -ceq 'kb-c14-disable-agent-access' -and
                 $case.method -ceq 'PUT' -and $case.path -ceq '/agent/embedding-config' -and
                 $case.status -eq 200 -and $case.Contains('body') -and
@@ -871,11 +868,24 @@ try {
                 $case.body.Contains('customer_can_use_kb') -and
                 $case.body.customer_can_use_kb -is [bool] -and -not $case.body.customer_can_use_kb -and
                 -not $case.body.Contains('api_key')
-            foreach ($marker in @('allowEmpty404', 'allowEmptyMaskedApiKey')) {
-                if ($case.Contains($marker)) {
-                    Assert ($case[$marker] -is [bool] -and $case[$marker] -and $validC14Route) `
-                        'Scenario-only response marker is not permitted outside the pinned C14 config scenario.'
-                }
+            $validC14RestoreRoute = $group -ceq 'knowledge-bases' -and
+                $case.case -ceq 'kb-c14-restore-agent-access' -and
+                $case.method -ceq 'PUT' -and $case.path -ceq '/agent/embedding-config' -and
+                $case.status -eq 200 -and $case.Contains('body') -and
+                $case.idKind -ceq 'embeddingConfig' -and
+                $case.touchEmbeddingConfig -ceq 'singleton' -and
+                $case.body -is [System.Collections.IDictionary] -and
+                $case.body.Contains('customer_can_use_kb') -and
+                $case.body.customer_can_use_kb -is [bool] -and $case.body.customer_can_use_kb -and
+                -not $case.body.Contains('api_key')
+            if ($case.Contains('allowEmpty404')) {
+                Assert ($case.allowEmpty404 -is [bool] -and $case.allowEmpty404 -and $validC14DisableRoute) `
+                    'Scenario-only response marker is not permitted outside the pinned C14 disable scenario.'
+            }
+            if ($case.Contains('allowEmptyMaskedApiKey')) {
+                Assert ($case.allowEmptyMaskedApiKey -is [bool] -and $case.allowEmptyMaskedApiKey -and
+                    ($validC14DisableRoute -or $validC14RestoreRoute)) `
+                    'Scenario-only response marker is not permitted outside the pinned C14 config scenarios.'
             }
             $normalizedPath = Normalize-RoutePath $case.path
             $route = "$($case.method) $normalizedPath"
@@ -960,7 +970,6 @@ try {
             configs = @{}; reverseConfigs = @{}
             knowledgeBases = @{}; reverseKnowledgeBases = @{}
             embeddingConfigs = @{}; reverseEmbeddingConfigs = @{}
-            emptyMaskedApiKeyConfigs = @{}
             visitorAliases = $conversationAliasesByVisitor
             times = @{}; notBefore = @{}; writes = @{}; changed = @{}; lastId = 0
             nextConversationAlias = 1; nextMessageAlias = 1

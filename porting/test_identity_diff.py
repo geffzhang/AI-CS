@@ -394,21 +394,34 @@ class IdentityDiffTests(unittest.TestCase):
 
     def test_c14_empty_response_markers_are_restricted_to_the_pinned_config_scenario(self):
         cases = lines(PORTING / "corpus" / "knowledge-bases" / "scenarios.jsonl")
-        scenario = next(row for row in cases if row["case"] == "kb-c14-disable-agent-access")
-        self.assertEqual(scenario["method"], "PUT")
-        self.assertEqual(scenario["path"], "/agent/embedding-config")
-        self.assertIs(scenario.get("allowEmpty404"), True)
-        self.assertIs(scenario.get("allowEmptyMaskedApiKey"), True)
-        self.assertNotIn("api_key", scenario.get("body", {}))
+        scenarios = {row["case"]: row for row in cases}
+        disable = scenarios["kb-c14-disable-agent-access"]
+        self.assertEqual(disable["method"], "PUT")
+        self.assertEqual(disable["path"], "/agent/embedding-config")
+        self.assertIs(disable.get("allowEmpty404"), True)
+        self.assertIs(disable.get("allowEmptyMaskedApiKey"), True)
+        self.assertNotIn("api_key", disable.get("body", {}))
+        restore = scenarios["kb-c14-restore-agent-access"]
+        self.assertEqual(restore["method"], "PUT")
+        self.assertEqual(restore["path"], "/agent/embedding-config")
+        self.assertNotIn("allowEmpty404", restore)
+        self.assertIs(restore.get("allowEmptyMaskedApiKey"), True)
+        self.assertNotIn("api_key", restore.get("body", {}))
 
         expected = lines(PORTING / "corpus" / "knowledge-bases" / "go.expected.jsonl")
-        for name in ("/kb-c14-disable-agent-access", "/api/kb-c14-disable-agent-access"):
+        for name in (
+            "/kb-c14-disable-agent-access",
+            "/api/kb-c14-disable-agent-access",
+            "/kb-c14-restore-agent-access",
+            "/api/kb-c14-restore-agent-access",
+        ):
             row = next(item for item in expected if item["case"] == name)
             self.assertEqual(row["body"]["api_key_masked"], "@masked-api-key-empty")
 
         invalid_markers = (
             ("health", "health-ok", "allowEmpty404"),
             ("knowledge-bases", "kb-create-main", "allowEmptyMaskedApiKey"),
+            ("knowledge-bases", "kb-c14-restore-agent-access", "allowEmpty404"),
         )
         for group, case_name, marker in invalid_markers:
             with self.subTest(marker=marker), copied_corpus() as corpus:
@@ -439,18 +452,44 @@ class IdentityDiffTests(unittest.TestCase):
                 self.assertEqual(server.requests, 0)
         self.rejected(result, "API-key value in expected output")
 
-    def test_only_marked_c14_route_accepts_an_empty_non_json_404(self):
-        scenarios = (
-            lines(PORTING / "corpus" / "auth" / "scenarios.jsonl")
-            + lines(PORTING / "corpus" / "knowledge-bases" / "scenarios.jsonl")
-        )
-        key = secrets.token_hex(32)
+    def test_unmarked_later_empty_masked_api_key_is_rejected(self):
+        with copied_corpus() as corpus:
+            scenario_path = corpus / "knowledge-bases" / "scenarios.jsonl"
+            scenarios = lines(scenario_path)
+            restore = next(row for row in scenarios if row["case"] == "kb-c14-restore-agent-access")
+            restore.pop("allowEmptyMaskedApiKey", None)
+            scenario_path.write_text(
+                "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in scenarios),
+                encoding="utf-8",
+            )
 
-        def respond(empty_case):
-            def response(number, _path, _headers, server):
-                scenario = scenarios[(number - 1) % len(scenarios)]
-                if scenario["case"] == empty_case:
-                    return 404, None, ""
+            expected_path = corpus / "knowledge-bases" / "go.expected.jsonl"
+            expected = lines(expected_path)
+            for row in expected:
+                if row["case"] in (
+                    "/kb-c14-restore-agent-access",
+                    "/api/kb-c14-restore-agent-access",
+                ):
+                    row["body"].pop("api_key_masked", None)
+            expected_path.write_text(
+                "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in expected),
+                encoding="utf-8",
+            )
+
+            auth_cases = lines(corpus / "auth" / "scenarios.jsonl")
+            cases = auth_cases + scenarios
+            key = secrets.token_hex(32)
+
+            def timestamp_now():
+                return datetime.now(timezone(timedelta(hours=8))).strftime(
+                    "%Y-%m-%dT%H:%M:%S+08:00"
+                )
+
+            seen_cases = []
+
+            def respond(number, _path, _headers, server):
+                scenario = cases[(number - 1) % len(cases)]
+                seen_cases.append(scenario["case"])
                 if scenario["case"] == "login-admin" or scenario.get("token"):
                     body = json.loads(server.request_body)
                     user_id = server.user_ids[body["username"]]
@@ -473,14 +512,35 @@ class IdentityDiffTests(unittest.TestCase):
                 if scenario.get("bindKnowledgeBase"):
                     knowledge_base_id = 101 if scenario["bindKnowledgeBase"] == "main" else 102
                     return 200, {"id": knowledge_base_id}
-                if scenario.get("bindEmbeddingConfig"):
+                if scenario.get("bindEmbeddingConfig") or scenario["case"] == "kb-c14-restore-agent-access":
                     return 200, {
                         "id": 1,
                         "updated_at": timestamp_now(),
+                        "embedding_type": "openai",
+                        "api_url": "",
                         "api_key_masked": "",
+                        "model": "text-embedding-3-small",
+                        "customer_can_use_kb": scenario["body"]["customer_can_use_kb"],
+                        "visitor_web_search_enabled": False,
+                        "web_search_source": "custom",
                     }
                 return scenario["status"], {"error": "fixture"}
-            return response
+
+            with recording_stub(respond) as (server, address):
+                server.user_ids = {"identity-fixture-admin": 1}
+                result = invoke(
+                    "-Mode", "Verify",
+                    "-CorpusPath", corpus,
+                    "-BaseUri", address,
+                    "-Suite", "auth,knowledge-bases",
+                    encryption_key=key,
+                    timeout=120,
+                )
+            self.assertEqual(seen_cases.count("kb-c14-restore-agent-access"), 1)
+            self.assertIn("Credential-shaped response field at $.body", result.stderr)
+
+    def test_only_marked_c14_route_accepts_an_empty_non_json_404(self):
+        key = secrets.token_hex(32)
 
         def timestamp_now():
             return datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%dT%H:%M:%S+08:00")
@@ -489,15 +549,85 @@ class IdentityDiffTests(unittest.TestCase):
             ("kb-c14-disable-agent-access", 84),
             ("kb-c14-restore-agent-access", 39),
         ):
-            with self.subTest(case=empty_case), recording_stub(respond(empty_case)) as (server, address):
-                server.user_ids = {"identity-fixture-admin": 1}
-                result = invoke(
-                    "-Mode", "Verify",
-                    "-BaseUri", address,
-                    "-Suite", "auth,knowledge-bases",
-                    encryption_key=key,
-                    timeout=120,
+            with self.subTest(case=empty_case), copied_corpus() as corpus:
+                scenarios = (
+                    lines(corpus / "auth" / "scenarios.jsonl")
+                    + lines(corpus / "knowledge-bases" / "scenarios.jsonl")
                 )
+                if empty_case == "kb-c14-disable-agent-access":
+                    scenario_path = corpus / "knowledge-bases" / "scenarios.jsonl"
+                    scenario_rows = lines(scenario_path)
+                    next(row for row in scenario_rows if row["case"] == "kb-c14-restore-agent-access").pop(
+                        "allowEmptyMaskedApiKey", None
+                    )
+                    scenario_path.write_text(
+                        "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in scenario_rows),
+                        encoding="utf-8",
+                    )
+                    scenarios = (
+                        lines(corpus / "auth" / "scenarios.jsonl")
+                        + lines(scenario_path)
+                    )
+                    expected_path = corpus / "knowledge-bases" / "go.expected.jsonl"
+                    expected_rows = lines(expected_path)
+                    for row in expected_rows:
+                        if row["case"] in (
+                            "/kb-c14-restore-agent-access",
+                            "/api/kb-c14-restore-agent-access",
+                        ):
+                            row["body"].pop("api_key_masked", None)
+                    expected_path.write_text(
+                        "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in expected_rows),
+                        encoding="utf-8",
+                    )
+
+                def respond(number, _path, _headers, server):
+                    scenario = scenarios[(number - 1) % len(scenarios)]
+                    if scenario["case"] == empty_case:
+                        return 404, None, ""
+                    if scenario["case"] == "login-admin" or scenario.get("token"):
+                        body = json.loads(server.request_body)
+                        user_id = server.user_ids[body["username"]]
+                        expiry = int(time.time()) + 86400
+                        payload = base64.urlsafe_b64encode(
+                            f"{user_id}:{expiry}".encode("utf-8")
+                        ).rstrip(b"=").decode("ascii")
+                        signature = base64.urlsafe_b64encode(
+                            hmac.new(key.encode("utf-8"), payload.encode("ascii"), hashlib.sha256).digest()
+                        ).rstrip(b"=").decode("ascii")
+                        return 200, {
+                            "user_id": user_id,
+                            "ws_token": f"{payload}.{signature}",
+                            "ws_token_exp": expiry,
+                        }
+                    if scenario.get("bind"):
+                        user_id = 2 if scenario["bind"] == "kb-chat" else 3
+                        server.user_ids[scenario["body"]["username"]] = user_id
+                        return 200, {"user": {"id": user_id}}
+                    if scenario.get("bindKnowledgeBase"):
+                        knowledge_base_id = 101 if scenario["bindKnowledgeBase"] == "main" else 102
+                        return 200, {"id": knowledge_base_id}
+                    if scenario.get("bindEmbeddingConfig") or (
+                        scenario["case"] == "kb-c14-restore-agent-access"
+                        and empty_case != "kb-c14-disable-agent-access"
+                    ):
+                        return 200, {
+                            "id": 1,
+                            "updated_at": timestamp_now(),
+                            "api_key_masked": "",
+                        }
+                    return scenario["status"], {"error": "fixture"}
+
+                with recording_stub(respond) as (server, address):
+                    server.user_ids = {"identity-fixture-admin": 1}
+                    result = invoke(
+                        "-Mode", "Verify",
+                        "-CorpusPath", corpus,
+                        "-BaseUri", address,
+                        "-Suite", "auth,knowledge-bases",
+                        encryption_key=key,
+                        timeout=120,
+                    )
             self.assertEqual(server.requests, expected_count, result.stderr)
             if empty_case == "kb-c14-disable-agent-access":
                 self.assertEqual(result.returncode, 1)
